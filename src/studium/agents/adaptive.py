@@ -275,8 +275,10 @@ def workflow_start(root: Path, *, objective: object = "book", discipline: object
         with project_lock(root):
             if target.exists():
                 return {"status": "workflow.exists", "message": "A workflow already exists. Resume it first."}
+            planned = plan["tasks"]
+            tasks = planned if isinstance(planned, list) else []
             document = {**plan, "created_at": utc_now(),
-                        "tasks": [{**t, "status": "pending", "artifacts": []} for t in plan["tasks"]]}
+                        "tasks": [{**t, "status": "pending", "artifacts": []} for t in tasks]}
             # Carry the original improvement request across MCP sessions. The
             # edition copy contains its own local metadata, not a shared queue.
             if objective == "edition":
