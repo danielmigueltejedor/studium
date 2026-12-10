@@ -7,9 +7,9 @@ import re
 import shutil
 import tempfile
 from pathlib import Path
+from typing import Any
 
 from studium.agents.adaptive import agent_plan, workflow_start
-from studium.config.resolve import is_project
 from studium.storage.init_project import load_project_toml
 from studium.storage.locking import ProjectLocked, project_lock
 from studium.storage.migrate import utc_now
@@ -24,6 +24,11 @@ from studium.storage.records import (
 _METADATA = ".studium/edition.json"
 _SEMVER = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 _EDITION_PATTERN = re.compile(r'^edition = "([^"\n]+)"$', re.MULTILINE)
+
+
+def is_project(path: Path) -> bool:
+    """Same test as `studium.config.resolve.is_project`; authoring may not import config."""
+    return (path / "project.toml").is_file() and (path / ".studium" / "state.json").is_file()
 
 
 def _version(root: Path) -> str:
@@ -56,9 +61,9 @@ def _has_symlinks(root: Path) -> bool:
     return any(path.is_symlink() for path in root.rglob("*"))
 
 
-def list_editions(root: Path) -> dict[str, object]:
+def list_editions(root: Path) -> dict[str, Any]:
     family = _family(root)
-    versions: list[dict[str, object]] = []
+    versions: list[dict[str, Any]] = []
     for candidate in root.parent.iterdir():
         if not candidate.is_dir() or candidate.is_symlink() or not is_project(candidate):
             continue
@@ -114,7 +119,8 @@ def create_edition(
         new_version = f"{highest_existing[0]}.{highest_existing[1] + 1}.0"
     else:
         new_version = version
-        if tuple(map(int, _SEMVER.fullmatch(new_version).groups())) <= highest_existing:
+        requested = _SEMVER.fullmatch(new_version)
+        if requested is None or tuple(map(int, requested.groups())) <= highest_existing:
             return {"status": "edition.invalid_version", "message": "New version must exceed all existing editions."}
 
     # The new draft is not released or academically reviewed just because its
