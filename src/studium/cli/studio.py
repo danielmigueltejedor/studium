@@ -9,6 +9,7 @@ from typing import Any
 
 from studium.agents.adaptive import workflow_verify
 from studium.authoring.text_hygiene import book_text_hygiene
+from studium.cli.paths import OutsideProjectError, resolve_inside_project
 from studium.studio import (
     add_flashcard,
     check_deck,
@@ -118,13 +119,11 @@ def _emit(payload: dict[str, object]) -> int:
     return 1
 
 
-def _load_json_file(path_str: str) -> dict[str, object] | None:
-    path = Path(path_str)
-    if not path.is_file():
-        return None
+def _load_json_file(root: Path, path_str: str) -> dict[str, object] | None:
     try:
+        path = resolve_inside_project(root, path_str)
         loaded = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+    except (OutsideProjectError, OSError, UnicodeDecodeError, json.JSONDecodeError):
         return None
     return loaded if isinstance(loaded, dict) else None
 
@@ -143,7 +142,7 @@ def run(args: argparse.Namespace, root: Path) -> int:
         if sub == "export":
             return _emit(export_podcast(root, args.id, allow_draft=bool(args.allow_draft)))
         if sub == "create":
-            data = _load_json_file(args.file)
+            data = _load_json_file(root, args.file)
             if data is None:
                 return _emit({"status": "mcp.invalid_input", "message": f"could not read JSON object from {args.file}"})
             return _emit(
@@ -175,7 +174,7 @@ def run(args: argparse.Namespace, root: Path) -> int:
                 )
             )
         if sub == "add":
-            data = _load_json_file(args.file)
+            data = _load_json_file(root, args.file)
             if data is None:
                 return _emit({"status": "mcp.invalid_input", "message": f"could not read JSON object from {args.file}"})
             return _emit(
@@ -214,7 +213,7 @@ def run(args: argparse.Namespace, root: Path) -> int:
         if sub == "export":
             return _emit(export_video(root, args.id, allow_draft=bool(args.allow_draft)))
         if sub == "create":
-            data = _load_json_file(args.file)
+            data = _load_json_file(root, args.file)
             if data is None:
                 return _emit({"status": "mcp.invalid_input", "message": f"could not read JSON object from {args.file}"})
             return _emit(

@@ -16,10 +16,8 @@ from studium.authoring.languages import book_language
 from studium.authoring.literals import mask_code
 from studium.storage.records import PARAGRAPHS, PROBLEMS, fold_by_id
 
-_SCI_NOTATION = re.compile(r"(?<![A-Za-z0-9\\])(\d+(?:[.,]\d+)?)[eE]([+-]\d+)\b")
 _UNICODE_SUP = re.compile(r"[²³⁴⁵⁶⁷⁸⁹]")
 _MATH_ID = re.compile(r"(?:\\\(|(?<!\\)\$)\s*[A-Z]{1,4}\d{2,4}(?:-\d{2,4})?(?:-[A-Z])?\b")
-_CORRUPTED_SUB = re.compile(r"[A-Za-zÁÉÍÓÚáéíóúñÑ]+\\\(_[A-Za-z0-9]")
 _BROKEN_EXP_SPLIT = re.compile(r"\^\{[^}]*\}\$\.\d+")
 _PLACEHOLDER = re.compile(
     r"(?:\b(?:TODO|FIXME|TBD|LOREM\s+IPSUM)\b|\bconcepts\s+planned\b|\[(?:INSERT|COMPLETAR|PENDIENTE)[^\]]*\])",
@@ -68,6 +66,49 @@ _SPOKEN_LATEX = re.compile(
 _SPOKEN_URL = re.compile(r"https?://\S+")
 
 _COMMA_DECIMAL_LANGUAGES = frozenset({"es", "spanish", "fr", "french", "de", "german", "it", "italian", "pt", "portuguese"})
+
+
+def _find_sci_notation(text: str) -> str | None:
+    """Find raw computer scientific notation (e.g. ``1.007e-06``) in linear time."""
+    length = len(text)
+    index = 0
+    while index < length:
+        if text[index] in "eE" and index + 2 < length and text[index + 1] in "+-" and text[index + 2].isdigit():
+            exp_end = index + 2
+            while exp_end < length and text[exp_end].isdigit():
+                exp_end += 1
+            if exp_end == length or not (text[exp_end].isalnum() or text[exp_end] == "_"):
+                mant_start = index
+                while mant_start > 0 and text[mant_start - 1].isdigit():
+                    mant_start -= 1
+                if mant_start < index:
+                    if mant_start >= 2 and text[mant_start - 1] in ".," and text[mant_start - 2].isdigit():
+                        mant_start -= 2
+                        while mant_start > 0 and text[mant_start - 1].isdigit():
+                            mant_start -= 1
+                    before = text[mant_start - 1] if mant_start > 0 else ""
+                    if not before or (not before.isascii() or (not before.isalnum() and before != "\\")):
+                        return text[mant_start:exp_end]
+            index = exp_end
+            continue
+        index += 1
+    return None
+
+
+def _find_corrupted_subscript(text: str) -> str | None:
+    """Find corrupted ``word\\(_subscript`` sequences in linear time."""
+    length = len(text)
+    pos = 0
+    while True:
+        idx = text.find("\\(_", pos)
+        if idx < 0:
+            return None
+        if idx > 0 and text[idx - 1].isalpha() and idx + 3 < length and text[idx + 3].isascii() and text[idx + 3].isalnum():
+            start = idx - 1
+            while start > 0 and text[start - 1].isalpha():
+                start -= 1
+            return text[max(0, start - 6) : idx + 15].strip()
+        pos = idx + 3
 
 
 def _unbalanced_math(text: str) -> str | None:
@@ -143,12 +184,12 @@ def inspect_text_hygiene(
                 "Balance all math delimiters ($...$, \\(...\\), \\[...\\]) and avoid splitting exponents across '$'.",
             )
 
-    sci_hit = _SCI_NOTATION.search(masked)
-    if sci_hit:
+    sci_hit = _find_sci_notation(masked)
+    if sci_hit is not None:
         add(
             "raw_scientific_notation",
             "WARNING",
-            sci_hit.group(0),
+            sci_hit,
             "Replace raw computer scientific notation (e.g. 1.007e-06) with typeset powers of ten or spoken phrasing.",
         )
 
@@ -161,12 +202,12 @@ def inspect_text_hygiene(
             "Use LaTeX exponents in written math (e.g. $\\mathrm{m^2}$) or spoken words in audio instead of raw Unicode superscripts.",
         )
 
-    sub_hit = _CORRUPTED_SUB.search(masked)
-    if sub_hit:
+    sub_hit = _find_corrupted_subscript(masked)
+    if sub_hit is not None:
         add(
             "corrupted_math_subscript",
             "ERROR",
-            masked[max(0, sub_hit.start() - 6) : sub_hit.end() + 12].strip(),
+            sub_hit,
             "Fix corrupted word\\(_subscript\\) syntax; put the full symbol inside math mode or use plain prose.",
         )
 

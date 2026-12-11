@@ -736,15 +736,24 @@ def test_audit_hardening_edge_cases_and_fail_closed_invariants(tmp_path: Path):
 def test_cli_studio_subcommands_end_to_end_and_malformed_json(tmp_path: Path, capsys):
     root, _src_id, evd_id = _make_seeded_project(tmp_path, slug="cli-studio")
 
-    # Malformed JSON file must return exit code 1 with mcp.invalid_input (not crash)
-    bad_json = tmp_path / "broken.json"
+    # Path outside the project must be rejected (prevents CLI path traversal)
+    outside_json = tmp_path / "outside.json"
+    outside_json.write_text('{"title": "Escape"}', encoding="utf-8")
+    assert cli_main(["podcast", "create", "--file", str(outside_json), "--project", str(root)]) == 1
+    out_escape = json.loads(capsys.readouterr().out)
+    assert out_escape["status"] == "mcp.invalid_input"
+    assert cli_main(["podcast", "create", "--file", "../outside.json", "--project", str(root)]) == 1
+    assert json.loads(capsys.readouterr().out)["status"] == "mcp.invalid_input"
+
+    # Malformed JSON file inside the project must return exit code 1 with mcp.invalid_input (not crash)
+    bad_json = root / "broken.json"
     bad_json.write_text("{not valid json", encoding="utf-8")
     assert cli_main(["podcast", "create", "--file", str(bad_json), "--project", str(root)]) == 1
     out = json.loads(capsys.readouterr().out)
     assert out["status"] == "mcp.invalid_input"
 
     # Podcast CLI workflow
-    pod_file = tmp_path / "pod.json"
+    pod_file = root / "pod.json"
     pod_file.write_text(
         json.dumps(
             {
@@ -807,7 +816,7 @@ def test_cli_studio_subcommands_end_to_end_and_malformed_json(tmp_path: Path, ca
     capsys.readouterr()
 
     # Video CLI workflow
-    vid_file = tmp_path / "vid.json"
+    vid_file = root / "vid.json"
     vid_file.write_text(
         json.dumps(
             {
@@ -843,7 +852,7 @@ def test_cli_studio_subcommands_end_to_end_and_malformed_json(tmp_path: Path, ca
     assert cli_main(["flashcards", "create-deck", "--title", "Mazo CLI", "--project", str(root)]) == 0
     deck_res = json.loads(capsys.readouterr().out)
     did = str(deck_res["deck"]["id"])
-    card_file = tmp_path / "card.json"
+    card_file = root / "card.json"
     card_file.write_text(
         json.dumps(
             {
