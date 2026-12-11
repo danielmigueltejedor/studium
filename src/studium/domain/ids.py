@@ -31,6 +31,11 @@ PREFIXES: frozenset[str] = frozenset(
         "WAV",
         "CST",
         "VRF",
+        "POD",
+        "DCK",
+        "CRD",
+        "VID",
+        "MAU",
     }
 )
 

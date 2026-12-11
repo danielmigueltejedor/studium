@@ -18,6 +18,7 @@ from studium.storage.records import (
     CONTRADICTIONS,
     REVIEWS,
     SECTION_OFFERS,
+    STUDIO_AUDITS,
     atomic_write_text,
 )
 
@@ -75,7 +76,7 @@ def list_editions(root: Path) -> dict[str, Any]:
             "version": _version(candidate),
             "current": candidate == root,
         })
-    versions.sort(key=lambda item: (int(item["index"]), str(item["project"])))
+    versions.sort(key=lambda item: (int(str(item["index"])), str(item["project"])))
     return {"status": "ok", "family": family, "editions": versions}
 
 
@@ -99,8 +100,9 @@ def create_edition(
         return {"status": "edition.unsafe_source", "message": "Cannot fork a project containing symlinks."}
 
     family = _family(root)
-    siblings = list_editions(root)["editions"]
-    index = max(int(item["index"]) for item in siblings) + 1
+    raw_siblings = list_editions(root)["editions"]
+    siblings = [item for item in raw_siblings if isinstance(item, dict)] if isinstance(raw_siblings, list) else []
+    index = max((int(str(item["index"])) for item in siblings), default=1) + 1
     destination = root.parent / f"{family}-edition-{index}"
     if destination.exists():
         return {"status": "edition.exists", "message": "Destination already exists."}
@@ -150,7 +152,7 @@ def create_edition(
                 state["state"] = "SOURCE_DISCOVERY"
             atomic_write_text(state_path, json.dumps(state, ensure_ascii=False, indent=2) + "\n")
 
-            for relative in (AUDITS, CONTRADICTIONS, REVIEWS, SECTION_OFFERS):
+            for relative in (AUDITS, CONTRADICTIONS, REVIEWS, SECTION_OFFERS, STUDIO_AUDITS):
                 (draft / relative).unlink(missing_ok=True)
             (draft / ".studium" / "agent-workflow.json").unlink(missing_ok=True)
             # No stale generated PDF may be advertised as the new edition.

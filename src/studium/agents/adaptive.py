@@ -14,7 +14,23 @@ from typing import TypedDict
 from studium.storage.init_project import load_project_toml
 from studium.storage.locking import ProjectLocked, project_lock
 from studium.storage.migrate import utc_now
-from studium.storage.records import atomic_write_text
+from studium.storage.records import (
+    AUDITS,
+    CLAIMS,
+    DERIVATIONS,
+    EXCERPTS,
+    FIGURES,
+    FLASHCARD_DECKS,
+    FLASHCARDS,
+    PARAGRAPHS,
+    PODCASTS,
+    PROBLEMS,
+    PUBLIC_BIBLIOGRAPHY,
+    STUDIO_AUDITS,
+    VIDEOS,
+    atomic_write_text,
+    fold_by_id,
+)
 
 _WORKFLOW = ".studium/agent-workflow.json"
 
@@ -35,25 +51,41 @@ _DISCIPLINES: dict[str, DisciplineSpec] = {
         "checker": "crítica documental e historiográfica; contrastar fuentes primarias",
     },
     "biology": {
-        "terms": ("biologia", "biology", "genetica", "ecologia", "botanica", "bioquimica"),
-        "specialist": "biólogo del campo de estudio",
+        "terms": ("biologia", "biology", "genetica", "ecologia", "botanica", "bioquimica", "medicina", "medicine", "fisiologia"),
+        "specialist": "biólogo o especialista en ciencias de la vida",
         "activity": "interpretación de experimentos, procesos y estudios de caso",
         "checker": "contraste con evidencia experimental y métodos del estudio",
     },
     "politics": {
-        "terms": ("politica", "politics", "political", "gobierno", "democracia", "politologia"),
-        "specialist": "politólogo de la especialidad",
+        "terms": ("politica", "politics", "political", "gobierno", "democracia", "politologia", "economia", "economics", "sociologia"),
+        "specialist": "especialista en ciencias políticas o sociales",
         "activity": "análisis de instituciones y comparación de políticas públicas",
         "checker": "contraste de datos, perspectivas y calidad metodológica",
     },
     "mathematics": {
-        "terms": ("matematic", "mathemat", "algebra", "calculo", "calculus", "geometria"),
+        "terms": ("matematic", "mathemat", "algebra", "calculo", "calculus", "geometria", "estadistica", "statistics", "probabilidad"),
         "specialist": "matemático de la especialidad",
         "activity": "ejercicios graduados y demostraciones justificadas",
         "checker": "demostración independiente, contraejemplos y verificación simbólica",
     },
     "engineering": {
-        "terms": ("ingenier", "engineering", "fisica", "physics", "fluid", "fluidos", "termodinamica"),
+        "terms": (
+            "ingenier",
+            "engineering",
+            "fisica",
+            "physics",
+            "fluid",
+            "fluidos",
+            "termodinamica",
+            "aeroespacial",
+            "aerospace",
+            "estructuras",
+            "turbomaquinas",
+            "cohete",
+            "quimica",
+            "chemistry",
+            "materiales",
+        ),
         "specialist": "ingeniero o físico de la especialidad",
         "activity": "problemas de modelado con hipótesis y unidades explícitas",
         "checker": "reproducción independiente, dimensiones, conservación y validación física",
@@ -93,7 +125,37 @@ _PROFILE_DEFAULT = {
     "COMPUTER_SCIENCE": "programming",
     "GENERAL": "general",
 }
-_OBJECTIVES = frozenset({"book", "chapter", "activity", "edition", "review"})
+_OBJECTIVES = frozenset(
+    {"book", "chapter", "activity", "edition", "review", "podcast", "flashcards", "video", "study_pack"}
+)
+_STUDIO_OBJECTIVES = frozenset({"podcast", "flashcards", "video", "study_pack"})
+_AUTHORING_TASK_IDS = frozenset({"theory", "activities", "script", "cards", "storyboard"})
+_REVIEW_TASK_IDS = frozenset(
+    {
+        "independent_review",
+        "source_audit",
+        "final_review",
+        "podcast_audit",
+        "flashcard_audit",
+        "video_audit",
+        "accessibility_review",
+    }
+)
+_PREFIX_TABLES: dict[str, str] = {
+    "SRC": PUBLIC_BIBLIOGRAPHY,
+    "EVD": EXCERPTS,
+    "PAR": PARAGRAPHS,
+    "PRB": PROBLEMS,
+    "FIG": FIGURES,
+    "REV": AUDITS,
+    "CLM": CLAIMS,
+    "DER": DERIVATIONS,
+    "POD": PODCASTS,
+    "DCK": FLASHCARD_DECKS,
+    "CRD": FLASHCARDS,
+    "VID": VIDEOS,
+    "MAU": STUDIO_AUDITS,
+}
 
 
 def _normal(value: str) -> str:
@@ -126,6 +188,159 @@ def _depend(task: dict[str, object], dependency: str) -> None:
         links.append(dependency)
 
 
+def _studio_tasks(objective: str, spec: DisciplineSpec, key: str) -> list[dict[str, object]]:
+    """Build a discipline-aware secondary-agent DAG for podcast, flashcards, video, or study_pack."""
+    tasks: list[dict[str, object]] = [
+        {
+            "id": "research",
+            "role": "investigador de fuentes",
+            "recommended_agent": "bibliography-researcher",
+            "depends_on": [],
+            "deliverable": "fuentes verificables, fragmentos EVD- y pasajes PAR-/PRB- de respaldo",
+        },
+        {
+            "id": "domain",
+            "role": str(spec["specialist"]),
+            "recommended_agent": "subject-specialist",
+            "depends_on": ["research"],
+            "deliverable": "objetivos de aprendizaje, rigor conceptual y errores típicos a abordar",
+        },
+    ]
+    audit_deps: list[str] = []
+    if objective in {"podcast", "study_pack"}:
+        tasks.extend(
+            [
+                {
+                    "id": "script",
+                    "role": "guionista educativo de podcast",
+                    "recommended_agent": "learning-designer",
+                    "depends_on": ["domain"],
+                    "deliverable": "episodio POD- estructurado en segmentos con citas EVD-/PAR- y lenguaje oral natural",
+                    "objective_tool": "studium_podcast_record",
+                },
+                {
+                    "id": "podcast_objective_check",
+                    "role": "verificador objetivo de podcast",
+                    "depends_on": ["script"],
+                    "deliverable": "ejecutar studium_podcast_check (citas, WPM, ausencia de LaTeX crudo en voz, estructura didáctica)",
+                    "objective_tool": "studium_podcast_check",
+                },
+                {
+                    "id": "podcast_audit",
+                    "role": "auditor secundario de guion de podcast",
+                    "recommended_agent": "podcast-script-auditor",
+                    "depends_on": ["podcast_objective_check"],
+                    "deliverable": "auditoría independiente MAU- con citas y huella objetiva (sin autoaprobación)",
+                    "objective_tool": "studium_studio_audit",
+                },
+            ]
+        )
+        audit_deps.append("podcast_audit")
+    if objective in {"flashcards", "study_pack"}:
+        tasks.extend(
+            [
+                {
+                    "id": "cards",
+                    "role": "diseñador de tarjetas de estudio",
+                    "recommended_agent": "assessment-architect",
+                    "depends_on": ["domain"],
+                    "deliverable": "mazo DCK- y tarjetas CRD- atómicas de recuerdo activo con progresión Bloom y citas",
+                    "objective_tool": "studium_flashcard_add",
+                },
+                {
+                    "id": "flashcard_objective_check",
+                    "role": "verificador objetivo de tarjetas",
+                    "depends_on": ["cards"],
+                    "deliverable": "ejecutar studium_flashcard_check (atomicidad, fuga de respuesta, duplicados, higiene matemática y citas)",
+                    "objective_tool": "studium_flashcard_check",
+                },
+                {
+                    "id": "flashcard_audit",
+                    "role": "auditor secundario de tarjetas de estudio",
+                    "recommended_agent": "flashcard-pedagogy-auditor",
+                    "depends_on": ["flashcard_objective_check"],
+                    "deliverable": "auditoría independiente MAU- sobre rigor disciplinar y calidad de recuerdo activo",
+                    "objective_tool": "studium_studio_audit",
+                },
+            ]
+        )
+        audit_deps.append("flashcard_audit")
+    if objective in {"video", "study_pack"}:
+        tasks.extend(
+            [
+                {
+                    "id": "storyboard",
+                    "role": "arquitecto de guion y storyboard de vídeo",
+                    "recommended_agent": "learning-designer",
+                    "depends_on": ["domain"],
+                    "deliverable": "proyecto VID- escena a escena con locución, texto en pantalla, FIG- y alt_text",
+                    "objective_tool": "studium_video_record",
+                },
+                {
+                    "id": "video_objective_check",
+                    "role": "verificador objetivo de vídeo",
+                    "depends_on": ["storyboard"],
+                    "deliverable": "ejecutar studium_video_check (sincronía audio-escena, principio de redundancia Mayer, citas, FIG- y accesibilidad)",
+                    "objective_tool": "studium_video_check",
+                },
+                {
+                    "id": "video_audit",
+                    "role": "auditor secundario de storyboard y vídeo",
+                    "recommended_agent": "video-storyboard-auditor",
+                    "depends_on": ["video_objective_check"],
+                    "deliverable": "auditoría independiente MAU- de rigor científico, carga cognitiva y accesibilidad",
+                    "objective_tool": "studium_studio_audit",
+                },
+            ]
+        )
+        audit_deps.append("video_audit")
+
+    if key in {"mathematics", "engineering", "programming"}:
+        tasks.append(
+            {
+                "id": "independent_review",
+                "role": "revisor cuantitativo independiente",
+                "recommended_agent": "quantitative-verifier",
+                "depends_on": list(audit_deps),
+                "deliverable": str(spec["checker"]),
+            }
+        )
+        final_deps = ["independent_review"]
+    else:
+        tasks.append(
+            {
+                "id": "independent_review",
+                "role": "crítico adversarial y revisor de disciplina",
+                "recommended_agent": "adversarial-critic",
+                "depends_on": list(audit_deps),
+                "deliverable": str(spec["checker"]),
+            }
+        )
+        final_deps = ["independent_review"]
+
+    tasks.append(
+        {
+            "id": "accessibility_review",
+            "role": "revisor de accesibilidad y localización",
+            "recommended_agent": "accessibility-localization",
+            "depends_on": list(audit_deps),
+            "deliverable": "subtítulos, texto alternativo, idioma consistente y claridad de lectura",
+        }
+    )
+    final_deps.append("accessibility_review")
+    tasks.append(
+        {
+            "id": "final_review",
+            "role": "editor y auditor final multimodal",
+            "recommended_agent": "scientific-editor",
+            "depends_on": final_deps,
+            "deliverable": "verificación de artefactos y exportación tras superar controles objetivos y auditoría MAU-",
+            "objective_tool": "studium_agent_workflow_verify",
+        }
+    )
+    return tasks
+
+
 def agent_plan(
     root: Path, *, objective: object = "book", discipline: object = None, level: object = None
 ) -> dict[str, object]:
@@ -139,6 +354,24 @@ def agent_plan(
         return {"status": "mcp.invalid_input", "message": "discipline must be non-empty text (max 120)"}
     key, topic = chosen
     spec = _DISCIPLINES[key]
+    if objective in _STUDIO_OBJECTIVES:
+        tasks = _studio_tasks(objective, spec, key)
+        return {
+            "status": "ok",
+            "objective": objective,
+            "discipline": key,
+            "topic": topic,
+            "level": level or "adaptar al proyecto y al estudiante",
+            "activity": spec["activity"],
+            "verification": spec["checker"],
+            "tasks": tasks,
+            "execution": "external_client_required",
+            "academic_review": "not_established",
+            "instructions": (
+                "Los agentes redactan y auditan con evidencia; solo las herramientas deterministas y las revisiones "
+                "humanas documentadas asignan estados de verificación. No aprobar la propia salida ni omitir citas."
+            ),
+        }
     tasks: list[dict[str, object]] = [
         {"id": "research", "role": "investigador de fuentes", "depends_on": [],
          "deliverable": "fuentes abiertas y fragmentos verificables con procedencia"},
@@ -275,10 +508,13 @@ def workflow_start(root: Path, *, objective: object = "book", discipline: object
         with project_lock(root):
             if target.exists():
                 return {"status": "workflow.exists", "message": "A workflow already exists. Resume it first."}
-            planned = plan["tasks"]
-            tasks = planned if isinstance(planned, list) else []
-            document = {**plan, "created_at": utc_now(),
-                        "tasks": [{**t, "status": "pending", "artifacts": []} for t in tasks]}
+            raw_tasks = plan["tasks"]
+            task_list = raw_tasks if isinstance(raw_tasks, list) else []
+            document = {
+                **plan,
+                "created_at": utc_now(),
+                "tasks": [{**t, "status": "pending", "artifacts": []} for t in task_list if isinstance(t, dict)],
+            }
             # Carry the original improvement request across MCP sessions. The
             # edition copy contains its own local metadata, not a shared queue.
             if objective == "edition":
@@ -314,12 +550,25 @@ def workflow_next(root: Path) -> dict[str, object]:
             "note": "Submitted tasks are reports, not verified facts. Apply existing Studium audits before rendering."}
 
 
-def workflow_submit(root: Path, *, task_id: object, artifacts: object) -> dict[str, object]:
+def workflow_submit(
+    root: Path,
+    *,
+    task_id: object,
+    artifacts: object,
+    actor_agent: object = None,
+    objective_fingerprint: object = None,
+) -> dict[str, object]:
     if not isinstance(task_id, str) or not task_id:
         return {"status": "mcp.invalid_input", "message": "task_id required"}
     if (not isinstance(artifacts, list) or not artifacts or len(artifacts) > 50
             or not all(isinstance(a, str) and a.strip() and len(a) <= 250 for a in artifacts)):
         return {"status": "mcp.invalid_input", "message": "artifact IDs required (non-empty list)"}
+    if actor_agent is not None and (not isinstance(actor_agent, str) or not actor_agent.strip() or len(actor_agent) > 120):
+        return {"status": "mcp.invalid_input", "message": "actor_agent must be a non-empty string (max 120)"}
+    if objective_fingerprint is not None and (
+        not isinstance(objective_fingerprint, str) or not objective_fingerprint.strip() or len(objective_fingerprint) > 128
+    ):
+        return {"status": "mcp.invalid_input", "message": "objective_fingerprint must be a non-empty string"}
     target = root / _WORKFLOW
     try:
         with project_lock(root):
@@ -335,9 +584,98 @@ def workflow_submit(root: Path, *, task_id: object, artifacts: object) -> dict[s
                 return {"status": "workflow.blocked", "message": "Prerequisite tasks are not submitted."}
             found["status"] = "submitted"
             found["artifacts"] = list(artifacts)
+            if isinstance(actor_agent, str):
+                found["actor_agent"] = actor_agent.strip()
+            if isinstance(objective_fingerprint, str):
+                found["objective_fingerprint"] = objective_fingerprint.strip()
             found["submitted_at"] = utc_now()
             atomic_write_text(target, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
     except ProjectLocked:
         return {"status": "storage.locked", "message": "project is locked"}
     return {"status": "recorded", "task": task_id, "verification": "not_established",
             "next_tool": "studium_agent_workflow_next"}
+
+
+def _stored_ids_by_prefix(root: Path) -> dict[str, set[str]]:
+    known: dict[str, set[str]] = {}
+    for prefix, relpath in _PREFIX_TABLES.items():
+        ids: set[str] = set()
+        for row in fold_by_id(root / relpath):
+            identifier = row.get("id")
+            if isinstance(identifier, str):
+                ids.add(identifier)
+        known[prefix] = ids
+    # Also include user-uploaded sources from sources/manifest.jsonl if present
+    manifest = root / "sources" / "manifest.jsonl"
+    if manifest.is_file():
+        for row in fold_by_id(manifest):
+            identifier = row.get("id")
+            if isinstance(identifier, str):
+                known.setdefault("SRC", set()).add(identifier)
+    return known
+
+
+def workflow_verify(root: Path) -> dict[str, object]:
+    """Cross-check submitted workflow artifacts against stored records and actor independence."""
+    target = root / _WORKFLOW
+    if not target.is_file():
+        return {"status": "workflow.not_found", "message": "Start a workflow first."}
+    data = json.loads(target.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not isinstance(data.get("tasks"), list):
+        return {"status": "workflow.invalid", "message": "Malformed workflow record."}
+    known = _stored_ids_by_prefix(root)
+    verified: list[dict[str, str]] = []
+    phantom: list[dict[str, str]] = []
+    untyped: list[dict[str, str]] = []
+    author_actors: dict[str, str] = {}
+    reviewer_actors: dict[str, str] = {}
+
+    for task in data["tasks"]:
+        if not isinstance(task, dict) or task.get("status") != "submitted":
+            continue
+        tid = str(task.get("id") or "")
+        actor = task.get("actor_agent")
+        if isinstance(actor, str) and actor.strip():
+            if tid in _AUTHORING_TASK_IDS:
+                author_actors[tid] = actor.strip()
+            elif tid in _REVIEW_TASK_IDS:
+                reviewer_actors[tid] = actor.strip()
+        for artifact in task.get("artifacts", []):
+            if not isinstance(artifact, str):
+                continue
+            prefix = artifact.split("-", 1)[0] if "-" in artifact else ""
+            if prefix in _PREFIX_TABLES:
+                if artifact in known.get(prefix, set()):
+                    verified.append({"task": tid, "artifact": artifact})
+                else:
+                    phantom.append({"task": tid, "artifact": artifact})
+            else:
+                untyped.append({"task": tid, "artifact": artifact})
+
+    independence_warnings: list[dict[str, str]] = []
+    for rev_task, rev_actor in reviewer_actors.items():
+        for auth_task, auth_actor in author_actors.items():
+            if rev_actor.casefold() == auth_actor.casefold():
+                independence_warnings.append(
+                    {
+                        "author_task": auth_task,
+                        "review_task": rev_task,
+                        "actor_agent": rev_actor,
+                        "message": "Same agent authored and reviewed; independent secondary-agent review required.",
+                    }
+                )
+
+    pending = [t for t in data["tasks"] if isinstance(t, dict) and t.get("status") == "pending"]
+    passed = not phantom and not independence_warnings and not pending
+    return {
+        "status": "ok",
+        "objective": data.get("objective"),
+        "passed": passed,
+        "pending_count": len(pending),
+        "verified_artifacts": verified,
+        "phantom_artifacts": phantom,
+        "untyped_artifacts": untyped,
+        "independence_warnings": independence_warnings,
+        "human_review_required": True,
+        "academic_review": "not_established",
+    }

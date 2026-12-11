@@ -16,6 +16,9 @@ from studium.cli.authoring import register as register_authoring
 from studium.cli.authoring import run as run_authoring
 from studium.cli.sources import register as register_sources
 from studium.cli.sources import run as run_sources
+from studium.cli.studio import STUDIO_COMMANDS
+from studium.cli.studio import register as register_studio
+from studium.cli.studio import run as run_studio
 from studium.config.resolve import resolve_project
 from studium.domain.enums import ProjectState
 from studium.domain.profiles import BOOK_TOPIC, PROFILE_CHOICES, TOPIC_BOOK_STATUS
@@ -50,7 +53,13 @@ Workflow:
   studium next [--json] [--project PATH]
   studium book-next [--json] [--project PATH]
   studium agent-pack [--task TSK-] [--project PATH]
-  studium agent-plan [--objective book|chapter|activity|edition|review] [--discipline STR] [--project PATH]
+  studium agent-plan [--objective book|chapter|activity|edition|review|podcast|flashcards|video|study_pack] [--discipline STR] [--project PATH]
+  studium workflow-verify [--json] [--project PATH]
+  studium hygiene [--json] [--project PATH]
+  studium podcast create|list|check|export [--json] [--project PATH]
+  studium flashcards create-deck|add|list|check|export [--json] [--project PATH]
+  studium video create|list|check|export [--json] [--project PATH]
+  studium studio-audit --target ID --role ROLE --reviewer AGENT --objective-sha SHA [--project PATH]
   studium edition --request "Improve the book" [--version X.Y.Z] [--project PATH]
   studium editions [--project PATH]
   studium mcp [--workspace PATH] [--project PATH] [--http] [--public] [--port PORT] [--token TOKEN]
@@ -166,6 +175,8 @@ def main(argv: list[str] | None = None) -> int:
         return _edition_cli(args)
     if args.command == "editions":
         return _editions_cli(args)
+    if args.command in STUDIO_COMMANDS:
+        return _studio(args)
     parser.print_help(sys.stderr)
     return 3
 
@@ -203,7 +214,11 @@ def _build_parser() -> StudiumParser:
     pack.add_argument("--json", action="store_true")
     pack.add_argument("--project")
     planner = commands.add_parser("agent-plan", help=argparse.SUPPRESS)
-    planner.add_argument("--objective", choices=("book", "chapter", "activity", "edition", "review"), default="book")
+    planner.add_argument(
+        "--objective",
+        choices=("book", "chapter", "activity", "edition", "review", "podcast", "flashcards", "video", "study_pack"),
+        default="book",
+    )
     planner.add_argument("--discipline")
     planner.add_argument("--level")
     planner.add_argument("--project")
@@ -222,6 +237,7 @@ def _build_parser() -> StudiumParser:
 
     register_sources(commands)
     register_authoring(commands)
+    register_studio(commands)
     register_mcp(commands)
     return parser
 
@@ -472,6 +488,17 @@ def _agent_pack_text(payload: dict[str, object]) -> str:
 
 def _yes_no(value: object) -> str:
     return "yes" if value is True else "no"
+
+
+def _studio(args: argparse.Namespace) -> int:
+    root = _require_project(args.project)
+    if root is None:
+        return 3
+    try:
+        return run_studio(args, root)
+    except (OSError, json.JSONDecodeError, UnicodeError, tomllib.TOMLDecodeError, TypeError, AttributeError):
+        print("invalid project", file=sys.stderr)
+        return 1
 
 
 def _authoring(args: argparse.Namespace) -> int:

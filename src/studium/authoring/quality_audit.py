@@ -16,11 +16,13 @@ from studium.authoring.diagrams import diagram_state, statement_placement_issue
 from studium.authoring.excerpts import excerpts_by_id
 from studium.authoring.figures import unresolved_figure_references
 from studium.authoring.grounding import GroundingContext, equation_evidence
+from studium.authoring.languages import book_language
 from studium.authoring.problem_review import review_stored_problem
 from studium.authoring.problems import problem_result_current
 from studium.authoring.programming import listing_findings
 from studium.authoring.scientific_contracts import scientific_contract_report
 from studium.authoring.support import paragraph_citation_blockers
+from studium.authoring.text_hygiene import inspect_text_hygiene
 from studium.storage.records import FIGURES, PARAGRAPHS, PROBLEMS, fold_by_id
 
 AddFinding = Callable[[dict[str, object], str, str, object, str, str], None]
@@ -120,10 +122,22 @@ def _audit_paragraphs(root: Path, add: AddFinding) -> None:
     excerpts = excerpts_by_id(root)
     audited = audited_paragraph_ids(root)
     context = GroundingContext(root)
+    lang_info = book_language(root)
+    lang_code = lang_info.tag if lang_info is not None else "es"
     for record in fold_by_id(root / PARAGRAPHS):
-        for finding in listing_findings(str(record.get("text", ""))):
+        text = str(record.get("text", ""))
+        for finding in listing_findings(text):
             add(record, str(finding["type"]), str(finding["severity"]), finding, "code_region_parser",
                 "Review the declared language, fence boundaries and PDF character fidelity; source code must stay opaque to mathematics.")
+        for hygiene in inspect_text_hygiene(text, language=lang_code, mode="prose"):
+            add(
+                record,
+                str(hygiene["type"]),
+                str(hygiene["severity"]),
+                hygiene["evidence"],
+                str(hygiene["method"]),
+                str(hygiene["suggestion"]),
+            )
         refs = record.get("excerpts")
         refs = [ref for ref in refs if isinstance(ref, str)] if isinstance(refs, list) else []
         absent = [ref for ref in refs if ref not in excerpts]
