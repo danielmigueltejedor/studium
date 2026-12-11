@@ -13,6 +13,7 @@ import hashlib
 import json
 from pathlib import Path
 
+from studium.authoring.blueprint import current_sections
 from studium.authoring.excerpts import excerpts_by_id
 from studium.authoring.support import paragraph_citation_blockers
 from studium.storage.locking import ProjectLocked, project_lock
@@ -138,8 +139,10 @@ def validate_grounding_refs(
             }
         )
 
-    known_figures = _stored_id_set(root, FIGURES)
-    missing_fig = [ref for ref in fig_refs if ref not in known_figures]
+    known_figures_map = {
+        str(row["id"]): row for row in fold_by_id(root / FIGURES) if isinstance(row.get("id"), str)
+    }
+    missing_fig = [ref for ref in fig_refs if ref not in known_figures_map]
     if missing_fig:
         issues.append(
             {
@@ -148,6 +151,21 @@ def validate_grounding_refs(
                 "evidence": missing_fig,
                 "method": "record_lookup",
                 "suggestion": "Reference only stored FIG- figure identifiers.",
+            }
+        )
+    failed_fig = [
+        ref
+        for ref in fig_refs
+        if ref in known_figures_map and str(known_figures_map[ref].get("status") or "").lower() == "failed"
+    ]
+    if failed_fig:
+        issues.append(
+            {
+                "type": "failed_figure_reference",
+                "severity": "ERROR",
+                "evidence": failed_fig,
+                "method": "figure_status_check",
+                "suggestion": "Repair or re-check the referenced FIG- diagram before embedding it in studio content.",
             }
         )
 
@@ -181,6 +199,25 @@ def validate_grounding_refs(
             "problems": len(prb_refs),
             "figures": len(fig_refs),
         },
+    }
+
+
+def check_blueprint_section(root: Path, section: object) -> dict[str, object] | None:
+    """Return a WARNING finding if the project has a blueprint and ``section`` is not in it."""
+    if not isinstance(section, str) or not section.strip():
+        return None
+    sections = current_sections(root)
+    if not sections:
+        return None
+    known = {str(item.get("id")) for item in sections if isinstance(item.get("id"), str)}
+    if section.strip() in known:
+        return None
+    return {
+        "type": "unknown_blueprint_section",
+        "severity": "WARNING",
+        "evidence": f"section '{section.strip()}' not found in blueprint ({sorted(known)[:8]})",
+        "method": "blueprint_lookup",
+        "suggestion": "Link this studio artifact to an existing blueprint section id or omit section.",
     }
 
 

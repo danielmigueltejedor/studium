@@ -798,17 +798,13 @@ def _dispatch(session: McpSession, name: str, arguments: Mapping[str, object]) -
     if name == "studium_podcast_list":
         return list_podcasts(root)
     if name == "studium_podcast_check":
-        wpm_raw = arguments.get("wpm", 145.0)
-        wpm = float(wpm_raw) if isinstance(wpm_raw, int | float) and not isinstance(wpm_raw, bool) else 145.0
-        return check_podcast(root, arguments.get("podcast_id"), wpm=wpm)
+        return check_podcast(root, arguments.get("podcast_id"), wpm=arguments.get("wpm", 145.0))
     if name == "studium_podcast_export":
-        wpm_raw = arguments.get("wpm", 145.0)
-        wpm = float(wpm_raw) if isinstance(wpm_raw, int | float) and not isinstance(wpm_raw, bool) else 145.0
         return export_podcast(
             root,
             arguments.get("podcast_id"),
             allow_draft=arguments.get("allow_draft") is True,
-            wpm=wpm,
+            wpm=arguments.get("wpm", 145.0),
         )
     if name == "studium_flashcard_deck_create":
         return create_deck(
@@ -835,6 +831,7 @@ def _dispatch(session: McpSession, name: str, arguments: Mapping[str, object]) -
             paragraphs=arguments.get("paragraphs"),
             problems=arguments.get("problems"),
             author_agent=arguments.get("author_agent"),
+            card_id=arguments.get("card_id"),
         )
     if name == "studium_flashcard_list":
         deck_id = _optional_str(arguments, "deck_id")
@@ -860,17 +857,13 @@ def _dispatch(session: McpSession, name: str, arguments: Mapping[str, object]) -
     if name == "studium_video_list":
         return list_videos(root)
     if name == "studium_video_check":
-        wpm_raw = arguments.get("wpm", 140.0)
-        wpm = float(wpm_raw) if isinstance(wpm_raw, int | float) and not isinstance(wpm_raw, bool) else 140.0
-        return check_video(root, arguments.get("video_id"), wpm=wpm)
+        return check_video(root, arguments.get("video_id"), wpm=arguments.get("wpm", 140.0))
     if name == "studium_video_export":
-        wpm_raw = arguments.get("wpm", 140.0)
-        wpm = float(wpm_raw) if isinstance(wpm_raw, int | float) and not isinstance(wpm_raw, bool) else 140.0
         return export_video(
             root,
             arguments.get("video_id"),
             allow_draft=arguments.get("allow_draft") is True,
-            wpm=wpm,
+            wpm=arguments.get("wpm", 140.0),
         )
     if name == "studium_studio_audit":
         return record_studio_audit(

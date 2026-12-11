@@ -8,6 +8,7 @@ while enforcing Studium's objective checks and secondary-agent audit contract.
 from __future__ import annotations
 
 import json
+import math
 import re
 from pathlib import Path
 from xml.sax.saxutils import escape as xml_escape
@@ -17,7 +18,12 @@ from studium.authoring.text_hygiene import inspect_text_hygiene
 from studium.storage.locking import ProjectLocked, project_lock
 from studium.storage.migrate import utc_now
 from studium.storage.records import PODCASTS, allocate_id, append_jsonl, atomic_write_text, fold_by_id
-from studium.studio.verification import content_fingerprint, latest_studio_audit, validate_grounding_refs
+from studium.studio.verification import (
+    check_blueprint_section,
+    content_fingerprint,
+    latest_studio_audit,
+    validate_grounding_refs,
+)
 
 PODCAST_FORMATS: frozenset[str] = frozenset(
     {"solo_explainer", "dialogue_host_expert", "socratic_interview", "exam_debrief"}
@@ -66,8 +72,14 @@ def _validate_segments(raw_segments: object) -> tuple[list[dict[str, object]], s
         if not isinstance(spoken_text, str) or not spoken_text.strip():
             return [], f"segment {idx} spoken_text is required"
         pause_after = seg.get("pause_after_seconds", 0.8)
-        if not isinstance(pause_after, int | float) or isinstance(pause_after, bool) or pause_after < 0 or pause_after > 15:
-            return [], f"segment {idx} pause_after_seconds must be between 0 and 15"
+        if (
+            not isinstance(pause_after, int | float)
+            or isinstance(pause_after, bool)
+            or not math.isfinite(float(pause_after))
+            or pause_after < 0
+            or pause_after > 15
+        ):
+            return [], f"segment {idx} pause_after_seconds must be a finite number between 0 and 15"
         cleaned.append(
             {
                 "id": str(seg.get("id") or f"SEG-{idx:02d}"),
@@ -106,10 +118,11 @@ def record_podcast(
     if (
         not isinstance(target_duration_minutes, int | float)
         or isinstance(target_duration_minutes, bool)
+        or not math.isfinite(float(target_duration_minutes))
         or target_duration_minutes <= 0
         or target_duration_minutes > 120
     ):
-        return {"status": "mcp.invalid_input", "message": "target_duration_minutes must be between 0 and 120"}
+        return {"status": "mcp.invalid_input", "message": "target_duration_minutes must be a finite number between 0 and 120"}
     cleaned_segments, seg_error = _validate_segments(segments)
     if seg_error is not None:
         return {"status": "mcp.invalid_input", "message": seg_error}
@@ -194,15 +207,21 @@ def get_podcast(root: Path, podcast_id: str) -> dict[str, object] | None:
     return None
 
 
-def check_podcast(root: Path, podcast_id: object, *, wpm: float = _DEFAULT_WPM) -> dict[str, object]:
+def check_podcast(root: Path, podcast_id: object, *, wpm: object = _DEFAULT_WPM) -> dict[str, object]:
     """Run deterministic objective checks on a stored podcast episode."""
     if not isinstance(podcast_id, str) or not podcast_id.strip():
         return {"status": "mcp.invalid_input", "message": "podcast_id is required"}
+    if not isinstance(wpm, int | float) or isinstance(wpm, bool) or not math.isfinite(float(wpm)) or not (60.0 <= float(wpm) <= 260.0):
+        return {"status": "mcp.invalid_input", "message": "wpm must be a finite number between 60 and 260"}
+    wpm_val = float(wpm)
     record = get_podcast(root, podcast_id.strip())
     if record is None:
         return {"status": "mcp.invalid_input", "message": f"unknown podcast_id: {podcast_id}"}
 
     issues: list[dict[str, object]] = []
+    sec_warn = check_blueprint_section(root, record.get("section"))
+    if sec_warn is not None:
+        issues.append({"segment": None, **sec_warn})
     segments = record.get("segments")
     seg_list = [s for s in segments if isinstance(s, dict)] if isinstance(segments, list) else []
     language = str(record.get("language") or "es")
@@ -236,7 +255,7 @@ def check_podcast(root: Path, podcast_id: object, *, wpm: float = _DEFAULT_WPM) 
         words = len(spoken.split())
         total_words += words
         pause = float(seg.get("pause_after_seconds", 0.8))
-        total_seconds += (words / max(wpm, 60.0)) * 60.0 + pause
+        total_seconds += (words / wpm_val) * 60.0 + pause
 
         # 1. Grounding check (mandatory for substantive segments)
         grounding = validate_grounding_refs(
@@ -384,7 +403,7 @@ def export_podcast(
     podcast_id: object,
     *,
     allow_draft: bool = False,
-    wpm: float = _DEFAULT_WPM,
+    wpm: object = _DEFAULT_WPM,
 ) -> dict[str, object]:
     """Export SSML, TTS JSON manifest, WebVTT captions, and Markdown show notes.
 
@@ -395,6 +414,7 @@ def export_podcast(
     check = check_podcast(root, podcast_id, wpm=wpm)
     if check["status"] != "checked":
         return check
+    wpm_val = float(wpm) if isinstance(wpm, int | float) and not isinstance(wpm, bool) else _DEFAULT_WPM
     if not check["passed"]:
         return {
             "status": "export.blocked",
@@ -429,7 +449,7 @@ def export_podcast(
     ssml_lines = [
         '<?xml version="1.0" encoding="UTF-8"?>',
         f"<!-- Studium Podcast {pid} | Status: {banner} | Check: {check['objective_check_sha256']} -->",
-        f'<speak version="1.1" xml:lang="{xml_escape(str(record["language"]))}">',
+        f'<speak version="1.1" xml:lang="{xml_escape(str(record["language"]), {chr(34): "&quot;"})}">',
     ]
     # 2. WebVTT + 3. TTS JSON + 4. Markdown show notes
     vtt_lines = ["WEBVTT", "", f"NOTE Studium Podcast {pid} | {banner}", ""]
@@ -457,12 +477,12 @@ def export_podcast(
         speaker = str(seg["speaker"])
         spoken = str(seg["spoken_text"])
         pause = float(seg.get("pause_after_seconds", 0.8))
-        dur = (len(spoken.split()) / max(wpm, 60.0)) * 60.0
+        dur = (len(spoken.split()) / wpm_val) * 60.0
         start_s = cursor
         end_s = cursor + dur
         cursor = end_s + pause
 
-        ssml_lines.append(f'  <voice name="{xml_escape(speaker)}">')
+        ssml_lines.append(f'  <voice name="{xml_escape(speaker, {chr(34): "&quot;"})}">')
         ssml_lines.append(f"    <p>{xml_escape(spoken)}</p>")
         if pause > 0:
             ssml_lines.append(f'    <break time="{round(pause * 1000)}ms"/>')
@@ -511,10 +531,14 @@ def export_podcast(
     tts_path = export_dir / f"{pid}.tts.json"
     vtt_path = export_dir / f"{pid}.vtt"
     md_path = export_dir / f"{pid}.md"
-    atomic_write_text(ssml_path, "\n".join(ssml_lines) + "\n")
-    atomic_write_text(tts_path, json.dumps(tts_manifest, ensure_ascii=False, indent=2) + "\n")
-    atomic_write_text(vtt_path, "\n".join(vtt_lines) + "\n")
-    atomic_write_text(md_path, "\n".join(md_lines) + "\n")
+    try:
+        with project_lock(root):
+            atomic_write_text(ssml_path, "\n".join(ssml_lines) + "\n")
+            atomic_write_text(tts_path, json.dumps(tts_manifest, ensure_ascii=False, indent=2) + "\n")
+            atomic_write_text(vtt_path, "\n".join(vtt_lines) + "\n")
+            atomic_write_text(md_path, "\n".join(md_lines) + "\n")
+    except ProjectLocked:
+        return {"status": "storage.locked", "message": "project is locked"}
 
     return {
         "status": "exported",

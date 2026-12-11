@@ -8,6 +8,7 @@ accessibility alt-text checks, and independent secondary-agent audit.
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections import Counter
 from pathlib import Path
@@ -17,7 +18,12 @@ from studium.authoring.text_hygiene import inspect_text_hygiene
 from studium.storage.locking import ProjectLocked, project_lock
 from studium.storage.migrate import utc_now
 from studium.storage.records import VIDEOS, allocate_id, append_jsonl, atomic_write_text, fold_by_id
-from studium.studio.verification import content_fingerprint, latest_studio_audit, validate_grounding_refs
+from studium.studio.verification import (
+    check_blueprint_section,
+    content_fingerprint,
+    latest_studio_audit,
+    validate_grounding_refs,
+)
 
 VIDEO_STYLES: frozenset[str] = frozenset(
     {"explainer_whiteboard", "manim_math", "slides_voiceover", "lab_walkthrough", "exam_solution"}
@@ -63,8 +69,14 @@ def _validate_scenes(raw_scenes: object) -> tuple[list[dict[str, object]], str |
         if not isinstance(title, str) or not title.strip():
             return [], f"scene {idx} title is required"
         duration = scene.get("duration_seconds")
-        if not isinstance(duration, int | float) or isinstance(duration, bool) or duration <= 0 or duration > 600:
-            return [], f"scene {idx} duration_seconds must be between 0 and 600"
+        if (
+            not isinstance(duration, int | float)
+            or isinstance(duration, bool)
+            or not math.isfinite(float(duration))
+            or duration <= 0
+            or duration > 600
+        ):
+            return [], f"scene {idx} duration_seconds must be a finite number between 0 and 600"
         narration = scene.get("narration")
         if not isinstance(narration, str) or not narration.strip():
             return [], f"scene {idx} narration is required"
@@ -123,10 +135,11 @@ def record_video(
     if (
         not isinstance(target_duration_minutes, int | float)
         or isinstance(target_duration_minutes, bool)
+        or not math.isfinite(float(target_duration_minutes))
         or target_duration_minutes <= 0
         or target_duration_minutes > 90
     ):
-        return {"status": "mcp.invalid_input", "message": "target_duration_minutes must be between 0 and 90"}
+        return {"status": "mcp.invalid_input", "message": "target_duration_minutes must be a finite number between 0 and 90"}
     cleaned_scenes, scene_err = _validate_scenes(scenes)
     if scene_err is not None:
         return {"status": "mcp.invalid_input", "message": scene_err}
@@ -196,15 +209,21 @@ def get_video(root: Path, video_id: str) -> dict[str, object] | None:
     return None
 
 
-def check_video(root: Path, video_id: object, *, wpm: float = _DEFAULT_WPM) -> dict[str, object]:
+def check_video(root: Path, video_id: object, *, wpm: object = _DEFAULT_WPM) -> dict[str, object]:
     """Run deterministic grounding, audio-visual sync, cognitive-load, and accessibility checks."""
     if not isinstance(video_id, str) or not video_id.strip():
         return {"status": "mcp.invalid_input", "message": "video_id is required"}
+    if not isinstance(wpm, int | float) or isinstance(wpm, bool) or not math.isfinite(float(wpm)) or not (60.0 <= float(wpm) <= 260.0):
+        return {"status": "mcp.invalid_input", "message": "wpm must be a finite number between 60 and 260"}
+    wpm_val = float(wpm)
     record = get_video(root, video_id.strip())
     if record is None:
         return {"status": "mcp.invalid_input", "message": f"unknown video_id: {video_id}"}
 
     issues: list[dict[str, object]] = []
+    sec_warn = check_blueprint_section(root, record.get("section"))
+    if sec_warn is not None:
+        issues.append({"scene": None, **sec_warn})
     raw_scenes = record.get("scenes")
     scenes = [s for s in raw_scenes if isinstance(s, dict)] if isinstance(raw_scenes, list) else []
     language = str(record.get("language") or "es")
@@ -224,7 +243,7 @@ def check_video(root: Path, video_id: object, *, wpm: float = _DEFAULT_WPM) -> d
         alt_text = str(scene.get("alt_text") or "")
         fig_ids = _clean_str_list(scene.get("figure_ids"))
         words = len(narration.split())
-        speech_s = (words / max(wpm, 60.0)) * 60.0
+        speech_s = (words / wpm_val) * 60.0
         total_allocated_s += allocated
         total_speech_s += speech_s
         total_words += words
@@ -384,7 +403,7 @@ def export_video(
     video_id: object,
     *,
     allow_draft: bool = False,
-    wpm: float = _DEFAULT_WPM,
+    wpm: object = _DEFAULT_WPM,
 ) -> dict[str, object]:
     """Export timecoded WebVTT captions, Storyboard JSON, and Production Script Markdown."""
     check = check_video(root, video_id, wpm=wpm)
@@ -492,9 +511,13 @@ def export_video(
     vtt_path = export_dir / f"{vid}.vtt"
     json_path = export_dir / f"{vid}.storyboard.json"
     md_path = export_dir / f"{vid}.md"
-    atomic_write_text(vtt_path, "\n".join(vtt_lines) + "\n")
-    atomic_write_text(json_path, json.dumps(storyboard_doc, ensure_ascii=False, indent=2) + "\n")
-    atomic_write_text(md_path, "\n".join(md_lines) + "\n")
+    try:
+        with project_lock(root):
+            atomic_write_text(vtt_path, "\n".join(vtt_lines) + "\n")
+            atomic_write_text(json_path, json.dumps(storyboard_doc, ensure_ascii=False, indent=2) + "\n")
+            atomic_write_text(md_path, "\n".join(md_lines) + "\n")
+    except ProjectLocked:
+        return {"status": "storage.locked", "message": "project is locked"}
 
     return {
         "status": "exported",

@@ -122,7 +122,10 @@ def _load_json_file(path_str: str) -> dict[str, object] | None:
     path = Path(path_str)
     if not path.is_file():
         return None
-    loaded = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
     return loaded if isinstance(loaded, dict) else None
 
 
@@ -192,6 +195,7 @@ def run(args: argparse.Namespace, root: Path) -> int:
                     paragraphs=data.get("paragraphs"),
                     problems=data.get("problems"),
                     author_agent=data.get("author_agent"),
+                    card_id=data.get("card_id"),
                 )
             )
         if sub == "list":

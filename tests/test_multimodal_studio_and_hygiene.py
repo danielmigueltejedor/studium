@@ -525,3 +525,343 @@ def test_mcp_and_cli_expose_hygiene_workflow_verify_and_studio_tools(tmp_path: P
     assert cli_main(["hygiene", "--project", str(root)]) == 0
     assert cli_main(["flashcards", "list", "--project", str(root)]) == 0
     capsys.readouterr()
+
+
+def test_audit_hardening_edge_cases_and_fail_closed_invariants(tmp_path: Path):
+    """Regression coverage for second-pass audit hardening across hygiene, workflow, and studio."""
+    from studium.authoring.blueprint import store_blueprint
+    from studium.storage.records import FIGURES, append_jsonl
+
+    root, _src_id, evd_id = _make_seeded_project(tmp_path, slug="hardening-studio")
+    store_blueprint(root, sections=[{"id": "ch-01", "title": "Tema 1"}])
+
+    # 1. $$...$$ display math detection & expanded spoken LaTeX tokens
+    display_findings = inspect_text_hygiene("Relación $$eta_{t} = 0.85$$ en régimen ideal.", language="es", mode="prose")
+    display_types = {str(i["type"]) for i in display_findings}
+    assert "bare_greek_in_math" in display_types
+    assert "locale_decimal_dot_in_math" in display_types
+
+    spoken_sub = inspect_text_hygiene("El valor de x_{max} es \\approx 5.", language="es", mode="spoken")
+    assert any(i["type"] == "unpronounceable_latex_in_speech" for i in spoken_sub)
+
+    # 2. NaN / Inf / out-of-range wpm fail-closed on podcasts & videos
+    nan_pod = record_podcast(
+        root,
+        title="NaN podcast",
+        target_duration_minutes=float("nan"),
+        segments=[{"kind": "concept", "speaker": "Ana", "spoken_text": "Texto limpio.", "excerpts": [evd_id]}],
+    )
+    assert nan_pod["status"] == "mcp.invalid_input"
+
+    inf_pause = record_podcast(
+        root,
+        title="Inf pause",
+        segments=[
+            {
+                "kind": "concept",
+                "speaker": "Ana",
+                "spoken_text": "Texto limpio.",
+                "pause_after_seconds": float("inf"),
+                "excerpts": [evd_id],
+            }
+        ],
+    )
+    assert inf_pause["status"] == "mcp.invalid_input"
+
+    ok_pod = record_podcast(
+        root,
+        title="Podcast sección desconocida",
+        section="ch-99",
+        format_kind="solo_explainer",
+        target_duration_minutes=0.5,
+        learning_objectives=["Objetivo"],
+        author_agent="pod-writer",
+        segments=[
+            {
+                "kind": "concept",
+                "speaker": 'Ana "Aerodinámica"',
+                "spoken_text": "La presión estática cae cuando aumenta la velocidad en un estrechamiento ideal.",
+                "excerpts": [evd_id],
+            },
+            {
+                "kind": "recap",
+                "speaker": 'Ana "Aerodinámica"',
+                "spoken_text": "Recuerda validar las cuatro hipótesis de Bernoulli.",
+                "excerpts": [evd_id],
+            },
+        ],
+    )
+    pid = str(ok_pod["podcast"]["id"])
+    assert any(i["type"] == "unknown_blueprint_section" for i in ok_pod["objective_check"]["issues"])
+    assert check_podcast(root, pid, wpm=0)["status"] == "mcp.invalid_input"
+    assert check_podcast(root, pid, wpm=float("nan"))["status"] == "mcp.invalid_input"
+    # Verify XML attribute quote escaping in SSML export
+    draft_pod = export_podcast(root, pid, allow_draft=True)
+    assert draft_pod["status"] == "exported"
+    ssml_content = (root / draft_pod["files"]["ssml"]).read_text(encoding="utf-8")
+    assert '&quot;Aerodinámica&quot;' in ssml_content
+
+    # 3. Flashcard in-place repair via card_id + invalid c0/empty cloze + audit staleness
+    deck = create_deck(root, title="Mazo reparable", section="ch-99", author_agent="card-author")
+    did = str(deck["deck"]["id"])
+    bad_c0 = add_flashcard(
+        root,
+        deck_id=did,
+        card_type="cloze",
+        front="La energía {{c0::cinética}} y {{c1::   }} se conservan.",
+        back="cinética",
+        excerpts=[evd_id],
+    )
+    cid = str(bad_c0["card"]["id"])
+    chk_bad = check_deck(root, did)
+    assert chk_bad["passed"] is False
+    bad_deck_types = {str(i["type"]) for i in chk_bad["issues"]}
+    assert "invalid_cloze_syntax" in bad_deck_types
+    assert "unknown_blueprint_section" in bad_deck_types
+
+    # Unknown card_id rejected
+    assert add_flashcard(root, deck_id=did, card_id="CRD-9999", front="A", back="B", excerpts=[evd_id])["status"] == "mcp.invalid_input"
+
+    # Repair card in place preserving card_id
+    repaired = add_flashcard(
+        root,
+        deck_id=did,
+        card_id=cid,
+        card_type="cloze",
+        front="En un flujo ideal, la presión dinámica vale {{c1::un medio de rho por v al cuadrado::energía cinética}}.",
+        back="un medio de rho por v al cuadrado",
+        excerpts=[evd_id],
+    )
+    assert repaired["status"] == "recorded"
+    assert repaired["card"]["id"] == cid
+    chk_repaired = check_deck(root, did)
+    assert chk_repaired["passed"] is True
+
+    # Approve deck audit, then mutate card -> audit becomes stale automatically
+    aud_ok = record_studio_audit(
+        root,
+        target=did,
+        role="flashcard-pedagogy-auditor",
+        reviewer_agent="auditor-x",
+        objective_check_sha256=str(chk_repaired["objective_check_sha256"]),
+        excerpts=[evd_id],
+    )
+    assert aud_ok["status"] == "recorded"
+    assert check_deck(root, did)["ready_for_production"] is True
+
+    add_flashcard(
+        root,
+        deck_id=did,
+        card_id=cid,
+        card_type="cloze",
+        front="En Bernoulli estacionario, la presión dinámica es {{c1::un medio de rho por v al cuadrado}}.",
+        back="un medio de rho por v al cuadrado",
+        excerpts=[evd_id],
+    )
+    stale_check = check_deck(root, did)
+    assert stale_check["ready_for_production"] is False
+    assert stale_check["secondary_agent_audit"]["current"] is False
+    assert "changed" in str(stale_check["secondary_agent_audit"]["reason"])
+
+    # 4. Video: NaN/Inf rejection, failed FIG- reference, unknown blueprint section, and invalid wpm
+    nan_vid = record_video(
+        root,
+        title="NaN video",
+        target_duration_minutes=float("inf"),
+        scenes=[
+            {
+                "title": "S1",
+                "duration_seconds": 5.0,
+                "narration": "Texto.",
+                "visual_type": "title_card",
+                "visual_spec": "Título",
+                "alt_text": "Portada",
+            }
+        ],
+    )
+    assert nan_vid["status"] == "mcp.invalid_input"
+
+    append_jsonl(root / FIGURES, {"id": "FIG-0001", "status": "failed", "section": "ch-01", "caption": "Figura rota"})
+    vid_failed_fig = record_video(
+        root,
+        title="Vídeo con figura fallida",
+        section="ch-99",
+        author_agent="vid-writer",
+        scenes=[
+            {
+                "title": "Escena figura",
+                "duration_seconds": 10.0,
+                "narration": "Aquí analizamos el perfil de presión del conducto.",
+                "visual_type": "figure_ref",
+                "visual_spec": "Mostrar FIG-0001",
+                "alt_text": "Perfil de presión",
+                "figure_ids": ["FIG-0001"],
+                "excerpts": [evd_id],
+            }
+        ],
+    )
+    vid_id = str(vid_failed_fig["video"]["id"])
+    vid_types = {str(i["type"]) for i in vid_failed_fig["objective_check"]["issues"]}
+    assert "failed_figure_reference" in vid_types
+    assert "unknown_blueprint_section" in vid_types
+    assert check_video(root, vid_id, wpm=500)["status"] == "mcp.invalid_input"
+    assert check_video(root, vid_id, wpm=float("inf"))["status"] == "mcp.invalid_input"
+
+    # 5. workflow_verify rejects submitted MAU- audits whose verdict is not 'approved'
+    started = workflow_start(root, objective="podcast", discipline="Ingeniería aeroespacial")
+    assert started["status"] == "created"
+    rej_audit = record_studio_audit(
+        root,
+        target=pid,
+        role="podcast-script-auditor",
+        reviewer_agent="strict-auditor",
+        objective_check_sha256=str(ok_pod["objective_check"]["objective_check_sha256"]),
+        verdict="changes_requested",
+        excerpts=[evd_id],
+        findings=["Revisar sección ch-99."],
+    )
+    assert rej_audit["status"] == "recorded"
+    rej_mau_id = str(rej_audit["audit"]["id"])
+    assert workflow_submit(root, task_id="research", artifacts=[evd_id], actor_agent="res-1")["status"] == "recorded"
+    assert workflow_submit(root, task_id="domain", artifacts=[evd_id], actor_agent="dom-1")["status"] == "recorded"
+    assert workflow_submit(root, task_id="script", artifacts=[pid], actor_agent="pod-writer")["status"] == "recorded"
+    assert workflow_submit(root, task_id="podcast_objective_check", artifacts=[pid], actor_agent="tool-runner")["status"] == "recorded"
+    assert workflow_submit(root, task_id="podcast_audit", artifacts=[rej_mau_id], actor_agent="strict-auditor")["status"] == "recorded"
+
+    wf_ver = workflow_verify(root)
+    assert wf_ver["passed"] is False
+    assert any(item["artifact"] == rej_mau_id for item in wf_ver["rejected_audits"])
+
+
+def test_cli_studio_subcommands_end_to_end_and_malformed_json(tmp_path: Path, capsys):
+    root, _src_id, evd_id = _make_seeded_project(tmp_path, slug="cli-studio")
+
+    # Malformed JSON file must return exit code 1 with mcp.invalid_input (not crash)
+    bad_json = tmp_path / "broken.json"
+    bad_json.write_text("{not valid json", encoding="utf-8")
+    assert cli_main(["podcast", "create", "--file", str(bad_json), "--project", str(root)]) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["status"] == "mcp.invalid_input"
+
+    # Podcast CLI workflow
+    pod_file = tmp_path / "pod.json"
+    pod_file.write_text(
+        json.dumps(
+            {
+                "title": "Podcast CLI",
+                "format": "solo_explainer",
+                "target_duration_minutes": 0.5,
+                "learning_objectives": ["Comprender Bernoulli"],
+                "author_agent": "cli-author",
+                "segments": [
+                    {
+                        "kind": "concept",
+                        "speaker": "Docente",
+                        "spoken_text": "La conservación de energía en flujo ideal vincula presión estática y velocidad.",
+                        "excerpts": [evd_id],
+                    },
+                    {
+                        "kind": "recap",
+                        "speaker": "Docente",
+                        "spoken_text": "Verifica siempre las hipótesis del modelo antes de operar.",
+                        "excerpts": [evd_id],
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert cli_main(["podcast", "create", "--file", str(pod_file), "--project", str(root)]) == 0
+    pod_res = json.loads(capsys.readouterr().out)
+    pid = str(pod_res["podcast"]["id"])
+    pod_sha = str(pod_res["objective_check"]["objective_check_sha256"])
+
+    assert cli_main(["podcast", "list", "--project", str(root)]) == 0
+    capsys.readouterr()
+    assert cli_main(["podcast", "check", "--id", pid, "--project", str(root)]) == 0
+    capsys.readouterr()
+    assert cli_main(["podcast", "export", "--id", pid, "--project", str(root)]) == 1
+    capsys.readouterr()
+    assert (
+        cli_main(
+            [
+                "studio-audit",
+                "--target",
+                pid,
+                "--role",
+                "podcast-script-auditor",
+                "--reviewer",
+                "cli-auditor",
+                "--objective-sha",
+                pod_sha,
+                "--excerpt",
+                evd_id,
+                "--project",
+                str(root),
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert cli_main(["podcast", "export", "--id", pid, "--project", str(root)]) == 0
+    capsys.readouterr()
+
+    # Video CLI workflow
+    vid_file = tmp_path / "vid.json"
+    vid_file.write_text(
+        json.dumps(
+            {
+                "title": "Video CLI",
+                "author_agent": "cli-author",
+                "scenes": [
+                    {
+                        "title": "Inicio",
+                        "duration_seconds": 8.0,
+                        "narration": "Analizamos la conservación de la energía en una línea de corriente.",
+                        "on_screen_text": "Bernoulli ideal",
+                        "visual_type": "diagram",
+                        "visual_spec": "Conducto convergente",
+                        "alt_text": "Diagrama de conducto convergente",
+                        "excerpts": [evd_id],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert cli_main(["video", "create", "--file", str(vid_file), "--project", str(root)]) == 0
+    vid_res = json.loads(capsys.readouterr().out)
+    vid_id = str(vid_res["video"]["id"])
+    assert cli_main(["video", "list", "--project", str(root)]) == 0
+    capsys.readouterr()
+    assert cli_main(["video", "check", "--id", vid_id, "--project", str(root)]) == 0
+    capsys.readouterr()
+    assert cli_main(["video", "export", "--id", vid_id, "--allow-draft", "--project", str(root)]) == 0
+    capsys.readouterr()
+
+    # Flashcards CLI workflow (create-deck, add, check, export)
+    assert cli_main(["flashcards", "create-deck", "--title", "Mazo CLI", "--project", str(root)]) == 0
+    deck_res = json.loads(capsys.readouterr().out)
+    did = str(deck_res["deck"]["id"])
+    card_file = tmp_path / "card.json"
+    card_file.write_text(
+        json.dumps(
+            {
+                "deck_id": did,
+                "front": "¿Qué relaciona la ecuación de Bernoulli?",
+                "back": "Presión estática, energía cinética y energía potencial por unidad de volumen.",
+                "excerpts": [evd_id],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert cli_main(["flashcards", "add", "--file", str(card_file), "--project", str(root)]) == 0
+    capsys.readouterr()
+    assert cli_main(["flashcards", "check", "--deck-id", did, "--project", str(root)]) == 0
+    capsys.readouterr()
+    assert cli_main(["flashcards", "export", "--deck-id", did, "--allow-draft", "--project", str(root)]) == 0
+    capsys.readouterr()
+
+    # Workflow verify CLI
+    assert cli_main(["workflow-verify", "--project", str(root)]) == 1
+    capsys.readouterr()

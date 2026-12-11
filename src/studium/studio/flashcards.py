@@ -23,7 +23,12 @@ from studium.storage.records import (
     atomic_write_text,
     fold_by_id,
 )
-from studium.studio.verification import content_fingerprint, latest_studio_audit, validate_grounding_refs
+from studium.studio.verification import (
+    check_blueprint_section,
+    content_fingerprint,
+    latest_studio_audit,
+    validate_grounding_refs,
+)
 
 CARD_TYPES: frozenset[str] = frozenset(
     {"basic_qa", "cloze", "formula_recall", "concept_discrimination", "error_spotting", "worked_step"}
@@ -102,13 +107,16 @@ def add_flashcard(
     paragraphs: object = None,
     problems: object = None,
     author_agent: object = None,
+    card_id: object = None,
 ) -> dict[str, object]:
-    """Add an evidence-grounded study flashcard (CRD-XXXX) to a stored deck."""
+    """Add or update an evidence-grounded study flashcard (CRD-XXXX) in a stored deck."""
     if not isinstance(deck_id, str) or not deck_id.strip():
         return {"status": "mcp.invalid_input", "message": "deck_id is required"}
     deck = _get_deck(root, deck_id.strip())
     if deck is None:
         return {"status": "mcp.invalid_input", "message": f"unknown deck_id: {deck_id}"}
+    if card_id is not None and (not isinstance(card_id, str) or not card_id.strip()):
+        return {"status": "mcp.invalid_input", "message": "card_id must be a non-empty string when provided"}
     if not isinstance(front, str) or not front.strip():
         return {"status": "mcp.invalid_input", "message": "front is required"}
     if not isinstance(back, str) or not back.strip():
@@ -133,10 +141,26 @@ def add_flashcard(
 
     try:
         with project_lock(root):
-            card_id = allocate_id(root, "CRD")
+            sm2_state: object = {"ease_factor": 2.5, "interval_days": 0, "repetitions": 0}
+            if isinstance(card_id, str) and card_id.strip():
+                requested_id = card_id.strip()
+                existing_cards = {str(row.get("id")): row for row in fold_by_id(root / FLASHCARDS)}
+                existing = existing_cards.get(requested_id)
+                if existing is None:
+                    return {"status": "mcp.invalid_input", "message": f"unknown card_id: {card_id}"}
+                if existing.get("deck_id") != deck["id"]:
+                    return {
+                        "status": "mcp.invalid_input",
+                        "message": f"card_id {requested_id} belongs to deck {existing.get('deck_id')}, not {deck['id']}",
+                    }
+                assigned_id = requested_id
+                if isinstance(existing.get("sm2"), dict):
+                    sm2_state = existing["sm2"]
+            else:
+                assigned_id = allocate_id(root, "CRD")
             record: dict[str, object] = {
                 "schema_version": "1.0.0",
-                "id": card_id,
+                "id": assigned_id,
                 "deck_id": deck["id"],
                 "section": section.strip() if isinstance(section, str) and section.strip() else deck.get("section"),
                 "card_type": card_type,
@@ -151,7 +175,7 @@ def add_flashcard(
                 "paragraphs": par_refs,
                 "problems": prb_refs,
                 "author_agent": author_agent.strip() if isinstance(author_agent, str) and author_agent.strip() else deck.get("author_agent"),
-                "sm2": {"ease_factor": 2.5, "interval_days": 0, "repetitions": 0},
+                "sm2": sm2_state,
                 "recorded_at": utc_now(),
             }
             append_jsonl(root / FLASHCARDS, record)
@@ -199,6 +223,9 @@ def check_deck(root: Path, deck_id: object) -> dict[str, object]:
     cards = [c for c in fold_by_id(root / FLASHCARDS) if c.get("deck_id") == deck["id"]]
     language = str(deck.get("language") or "es")
     issues: list[dict[str, object]] = []
+    sec_warn = check_blueprint_section(root, deck.get("section"))
+    if sec_warn is not None:
+        issues.append({"card": None, **sec_warn})
 
     if not cards:
         issues.append(
@@ -279,10 +306,15 @@ def check_deck(root: Path, deck_id: object) -> dict[str, object]:
                 }
             )
 
-        # 4. Cloze syntax check
+        # 4. Cloze syntax check (requires cN >= 1 and non-empty deletion text)
         if ctype == "cloze":
             matches = _CLOZE_PATTERN.findall(front)
-            if not matches:
+            valid_matches = [
+                (num, body.split("::", 1)[0].strip())
+                for num, body in matches
+                if int(num) >= 1 and body.split("::", 1)[0].strip()
+            ]
+            if not matches or len(valid_matches) != len(matches):
                 issues.append(
                     {
                         "type": "invalid_cloze_syntax",
@@ -290,11 +322,11 @@ def check_deck(root: Path, deck_id: object) -> dict[str, object]:
                         "card": cid,
                         "evidence": front[:80],
                         "method": "cloze_validator",
-                        "suggestion": "Cloze cards must include at least one valid {{c1::answer}} deletion in front.",
+                        "suggestion": "Cloze cards must use valid {{c1::answer}} deletions with index >= 1 and non-empty text.",
                     }
                 )
             else:
-                hidden_words = sum(len(m[1].split()) for m in matches)
+                hidden_words = sum(len(answer.split()) for _, answer in valid_matches)
                 if f_words > 0 and (hidden_words / f_words) > 0.60:
                     issues.append(
                         {
@@ -422,7 +454,7 @@ def export_deck(root: Path, deck_id: object, *, allow_draft: bool = False) -> di
     tsv_lines = [
         "#separator:tab",
         "#html:true",
-        f"#deck:{deck['title']}",
+        f"#deck:{tsv_escape(str(deck['title']))}",
         "#tags column:4",
     ]
     md_lines = [
@@ -483,9 +515,13 @@ def export_deck(root: Path, deck_id: object, *, allow_draft: bool = False) -> di
     anki_path = export_dir / f"{did}.anki.tsv"
     srs_path = export_dir / f"{did}.srs.json"
     md_path = export_dir / f"{did}.md"
-    atomic_write_text(anki_path, "\n".join(tsv_lines) + "\n")
-    atomic_write_text(srs_path, json.dumps(srs_payload, ensure_ascii=False, indent=2) + "\n")
-    atomic_write_text(md_path, "\n".join(md_lines) + "\n")
+    try:
+        with project_lock(root):
+            atomic_write_text(anki_path, "\n".join(tsv_lines) + "\n")
+            atomic_write_text(srs_path, json.dumps(srs_payload, ensure_ascii=False, indent=2) + "\n")
+            atomic_write_text(md_path, "\n".join(md_lines) + "\n")
+    except ProjectLocked:
+        return {"status": "storage.locked", "message": "project is locked"}
 
     return {
         "status": "exported",

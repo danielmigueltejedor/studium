@@ -624,9 +624,13 @@ def workflow_verify(root: Path) -> dict[str, object]:
     if not isinstance(data, dict) or not isinstance(data.get("tasks"), list):
         return {"status": "workflow.invalid", "message": "Malformed workflow record."}
     known = _stored_ids_by_prefix(root)
+    studio_audits = {
+        str(row["id"]): row for row in fold_by_id(root / STUDIO_AUDITS) if isinstance(row.get("id"), str)
+    }
     verified: list[dict[str, str]] = []
     phantom: list[dict[str, str]] = []
     untyped: list[dict[str, str]] = []
+    rejected_audits: list[dict[str, str]] = []
     author_actors: dict[str, str] = {}
     reviewer_actors: dict[str, str] = {}
 
@@ -646,7 +650,16 @@ def workflow_verify(root: Path) -> dict[str, object]:
             prefix = artifact.split("-", 1)[0] if "-" in artifact else ""
             if prefix in _PREFIX_TABLES:
                 if artifact in known.get(prefix, set()):
-                    verified.append({"task": tid, "artifact": artifact})
+                    if prefix == "MAU" and studio_audits.get(artifact, {}).get("verdict") != "approved":
+                        rejected_audits.append(
+                            {
+                                "task": tid,
+                                "artifact": artifact,
+                                "verdict": str(studio_audits.get(artifact, {}).get("verdict") or "unknown"),
+                            }
+                        )
+                    else:
+                        verified.append({"task": tid, "artifact": artifact})
                 else:
                     phantom.append({"task": tid, "artifact": artifact})
             else:
@@ -666,7 +679,7 @@ def workflow_verify(root: Path) -> dict[str, object]:
                 )
 
     pending = [t for t in data["tasks"] if isinstance(t, dict) and t.get("status") == "pending"]
-    passed = not phantom and not independence_warnings and not pending
+    passed = not phantom and not rejected_audits and not independence_warnings and not pending
     return {
         "status": "ok",
         "objective": data.get("objective"),
@@ -674,6 +687,7 @@ def workflow_verify(root: Path) -> dict[str, object]:
         "pending_count": len(pending),
         "verified_artifacts": verified,
         "phantom_artifacts": phantom,
+        "rejected_audits": rejected_audits,
         "untyped_artifacts": untyped,
         "independence_warnings": independence_warnings,
         "human_review_required": True,

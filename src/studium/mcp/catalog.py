@@ -1253,6 +1253,7 @@ def _schema(tool: Mapping[str, object]) -> dict[str, object]:
             "type": "object",
             "properties": {
                 "project": _project_property(),
+                "card_id": {"type": "string", "description": "Optional existing CRD- id in the same deck to update in place."},
                 "deck_id": {"type": "string"},
                 "front": {"type": "string", "minLength": 1},
                 "back": {"type": "string", "minLength": 1},

@@ -49,7 +49,10 @@ _BARE_GREEK_LONG = re.compile(
 )
 _BARE_GREEK_SHORT = re.compile(r"(?<!\\)(?:(?<=[\s(/=+\-_,])(?:mu|nu)(?=[\s)/=+\-_,.]|$))")
 _MATH_REGION = re.compile(
-    r"(\\\[.*?\\\]|\\\(.*?\\\)|(?<!\\)\$(?!\$)(?:\\.|[^$\\])+(?<!\\)\$)",
+    r"((?<!\\)\$\$.*?(?<!\\)\$\$"
+    r"|\\\[.*?\\\]"
+    r"|\\\(.*?\\\)"
+    r"|(?<!\\)\$(?!\$)(?:\\.|[^$\\])+(?<!\\)\$)",
     re.DOTALL,
 )
 _TEXT_MACRO = re.compile(r"\\(?:mathrm|text|textrm|textbf|textit|operatorname|label|ref|eqref|cite|url|href)\{[^}]*\}")
@@ -57,9 +60,10 @@ _DIM_MACRO = re.compile(
     r"\\(?:hspace|vspace|scalebox|resizebox|rule|kern|mkern|raisebox|setlength|addtolength)\{[^}]*$"
 )
 _SPOKEN_LATEX = re.compile(
-    r"\\(?:frac|int|sum|prod|sqrt|begin|end|left|right|alpha|beta|gamma|delta|theta|sigma|omega|lambda|cdot|times)\b"
+    r"\\(?:frac|int|sum|prod|sqrt|begin|end|left|right|alpha|beta|gamma|delta|theta|sigma|omega|lambda|cdot|times|neq|leq|geq|approx|pm|infty|partial|nabla)\b"
     r"|(?<!\\)\$(?!\s*\d)[^$\n]+\$"
     r"|\\\([^)]+\\\)"
+    r"|[A-Za-z][_^]\{[^}]+\}"
 )
 _SPOKEN_URL = re.compile(r"https?://\S+")
 
