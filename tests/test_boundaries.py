@@ -39,6 +39,12 @@ _ALLOWED = {
         "studium.authoring",
         "studium.verification",
     },
+    "studium.studio": {
+        "studium.authoring",
+        "studium.domain",
+        "studium.storage",
+        "studium.studio",
+    },
     "studium.cli": {
         "studium.agents",
         "studium",
@@ -50,6 +56,7 @@ _ALLOWED = {
         "studium.mcp",
         "studium.cli",
         "studium.authoring",
+        "studium.studio",
     },
     "studium.mcp": {
         "studium.agents",
@@ -61,6 +68,7 @@ _ALLOWED = {
         "studium.storage",
         "studium.mcp",
         "studium.authoring",
+        "studium.studio",
     },
 }
 

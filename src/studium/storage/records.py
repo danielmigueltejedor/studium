@@ -28,6 +28,11 @@ AUDITS = "draft/audits.jsonl"
 CONTRADICTIONS = "draft/contradictions.jsonl"
 REVIEWS = "draft/reviews.jsonl"
 MEDIA = "media/media.jsonl"
+PODCASTS = "studio/podcasts.jsonl"
+FLASHCARD_DECKS = "studio/decks.jsonl"
+FLASHCARDS = "studio/flashcards.jsonl"
+VIDEOS = "studio/videos.jsonl"
+STUDIO_AUDITS = "studio/audits.jsonl"
 
 
 class RecordCorruption(ValueError):

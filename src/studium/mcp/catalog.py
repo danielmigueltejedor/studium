@@ -968,6 +968,122 @@ _TOOLS: tuple[dict[str, object], ...] = (
         "class": "READ",
         "description": "List independent edition projects for the same book and their versions.",
     },
+    {
+        "name": "studium_text_hygiene_check",
+        "class": "READ",
+        "description": (
+            "Run deterministic typography, math-syntax, locale-decimal, placeholder, and boilerplate hygiene checks "
+            "across stored paragraphs and problems (or one supplied text string). Does not modify records."
+        ),
+    },
+    {
+        "name": "studium_agent_workflow_verify",
+        "class": "READ",
+        "description": (
+            "Verify submitted workflow artifact IDs against stored project records and check author/reviewer "
+            "secondary-agent independence. Flags phantom IDs and self-review."
+        ),
+    },
+    {
+        "name": "studium_podcast_record",
+        "class": "WRITE",
+        "description": (
+            "Create or update an evidence-grounded educational podcast episode (POD-XXXX) with structured spoken "
+            "segments, speaker roles, learning objectives, and stored EVD-/PAR-/PRB- citations. Runs objective checks."
+        ),
+    },
+    {
+        "name": "studium_podcast_list",
+        "class": "READ",
+        "description": "List stored educational podcast episodes (POD-) in the active project.",
+    },
+    {
+        "name": "studium_podcast_check",
+        "class": "READ",
+        "description": (
+            "Run deterministic objective checks on a podcast episode: citation grounding, spoken-audio LaTeX/URL "
+            "hygiene, WPM pacing, dialogue turn balance, pedagogical structure, and secondary-agent audit freshness."
+        ),
+    },
+    {
+        "name": "studium_podcast_export",
+        "class": "WRITE",
+        "description": (
+            "Export a verified podcast episode to SSML, TTS JSON manifest, WebVTT transcript, and Markdown show notes. "
+            "Fail-closed: requires passing objective checks and a current approved studium_studio_audit unless allow_draft=true."
+        ),
+    },
+    {
+        "name": "studium_flashcard_deck_create",
+        "class": "WRITE",
+        "description": "Create a study flashcard deck (DCK-XXXX) linked to the project and optional blueprint section.",
+    },
+    {
+        "name": "studium_flashcard_add",
+        "class": "WRITE",
+        "description": (
+            "Add an evidence-grounded study flashcard (CRD-XXXX) to a deck with card_type, difficulty, Bloom level, "
+            "and mandatory stored EVD-/PAR-/PRB- references."
+        ),
+    },
+    {
+        "name": "studium_flashcard_list",
+        "class": "READ",
+        "description": "List flashcard decks or stored flashcards (optionally filtered by deck_id).",
+    },
+    {
+        "name": "studium_flashcard_check",
+        "class": "READ",
+        "description": (
+            "Run deterministic checks on a flashcard deck: citation grounding, SuperMemo atomicity, cloze syntax, "
+            "answer-leakage detection, near-duplicate detection, Bloom balance, math/text hygiene, and secondary-agent audit freshness."
+        ),
+    },
+    {
+        "name": "studium_flashcard_export",
+        "class": "WRITE",
+        "description": (
+            "Export a verified flashcard deck to Anki-importable TSV, SM-2 SRS JSON, and printable Markdown. "
+            "Fail-closed unless objective checks pass and a current approved studium_studio_audit exists (or allow_draft=true)."
+        ),
+    },
+    {
+        "name": "studium_video_record",
+        "class": "WRITE",
+        "description": (
+            "Create or update an evidence-grounded educational video script and storyboard (VID-XXXX) with timed "
+            "scenes, spoken narration, concise on-screen text, visual specs, stored FIG- bindings, and alt_text."
+        ),
+    },
+    {
+        "name": "studium_video_list",
+        "class": "READ",
+        "description": "List stored educational video projects (VID-) in the active project.",
+    },
+    {
+        "name": "studium_video_check",
+        "class": "READ",
+        "description": (
+            "Run deterministic checks on an educational video: citation & FIG- grounding, audio-visual WPM sync, "
+            "Mayer redundancy & on-screen load, visual variety, spoken vs display hygiene, alt_text accessibility, and audit freshness."
+        ),
+    },
+    {
+        "name": "studium_video_export",
+        "class": "WRITE",
+        "description": (
+            "Export a verified educational video to timecoded WebVTT captions, Storyboard JSON, and Markdown production "
+            "script. Fail-closed unless objective checks pass and a current approved studium_studio_audit exists (or allow_draft=true)."
+        ),
+    },
+    {
+        "name": "studium_studio_audit",
+        "class": "WRITE",
+        "description": (
+            "Record an evidence-bound secondary-agent audit (MAU-XXXX) for a podcast, flashcard deck/card, or video. "
+            "Rejects opinion-only reviews without objective_check_sha256 and stored citations, and rejects self-approval by author_agent."
+        ),
+    },
 )
 
 
@@ -1033,13 +1149,22 @@ def _schema(tool: Mapping[str, object]) -> dict[str, object]:
             "type": "object",
             "properties": {
                 "project": _project_property(),
-                "objective": {"type": "string", "enum": ["book", "chapter", "activity", "edition", "review"]},
+                "objective": {
+                    "type": "string",
+                    "enum": ["book", "chapter", "activity", "edition", "review", "podcast", "flashcards", "video", "study_pack"],
+                },
                 "discipline": {"type": "string", "minLength": 1, "maxLength": 120},
                 "level": {"type": "string", "minLength": 1, "maxLength": 100},
             },
             "additionalProperties": False,
         }
-    elif name in {"studium_agent_workflow_next", "studium_edition_list"}:
+    elif name in {
+        "studium_agent_workflow_next",
+        "studium_agent_workflow_verify",
+        "studium_edition_list",
+        "studium_podcast_list",
+        "studium_video_list",
+    }:
         input_schema = {
             "type": "object", "properties": {"project": _project_property()},
             "additionalProperties": False,
@@ -1051,8 +1176,195 @@ def _schema(tool: Mapping[str, object]) -> dict[str, object]:
                 "project": _project_property(),
                 "task_id": {"type": "string"},
                 "artifacts": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 50},
+                "actor_agent": {"type": "string", "minLength": 1, "maxLength": 120},
+                "objective_fingerprint": {"type": "string", "minLength": 8, "maxLength": 128},
             },
             "required": ["task_id", "artifacts"],
+            "additionalProperties": False,
+        }
+    elif name == "studium_text_hygiene_check":
+        input_schema = {
+            "type": "object",
+            "properties": {
+                "project": _project_property(),
+                "text": {"type": "string", "description": "Optional single text snippet to inspect instead of the full book."},
+                "language": {"type": "string", "description": "Language code (default: project language)."},
+                "mode": {"type": "string", "enum": ["prose", "spoken"], "default": "prose"},
+            },
+            "additionalProperties": False,
+        }
+    elif name == "studium_podcast_record":
+        input_schema = {
+            "type": "object",
+            "properties": {
+                "project": _project_property(),
+                "podcast_id": {"type": "string", "description": "Optional existing POD- id to update."},
+                "title": {"type": "string", "minLength": 1, "maxLength": 200},
+                "section": {"type": "string"},
+                "format": {"type": "string", "enum": ["solo_explainer", "dialogue_host_expert", "socratic_interview", "exam_debrief"]},
+                "target_duration_minutes": {"type": "number", "exclusiveMinimum": 0, "maximum": 120},
+                "audience_level": {"type": "string"},
+                "learning_objectives": {"type": "array", "items": {"type": "string"}},
+                "speakers": {"type": "array", "items": {"type": "object"}},
+                "segments": {"type": "array", "minItems": 1, "items": {"type": "object"}},
+                "author_agent": {"type": "string", "minLength": 1, "maxLength": 120},
+            },
+            "required": ["title", "segments"],
+            "additionalProperties": False,
+        }
+    elif name == "studium_podcast_check":
+        input_schema = {
+            "type": "object",
+            "properties": {
+                "project": _project_property(),
+                "podcast_id": {"type": "string"},
+                "wpm": {"type": "number", "minimum": 60, "maximum": 260},
+            },
+            "required": ["podcast_id"],
+            "additionalProperties": False,
+        }
+    elif name == "studium_podcast_export":
+        input_schema = {
+            "type": "object",
+            "properties": {
+                "project": _project_property(),
+                "podcast_id": {"type": "string"},
+                "allow_draft": {"type": "boolean", "default": False},
+                "wpm": {"type": "number", "minimum": 60, "maximum": 260},
+            },
+            "required": ["podcast_id"],
+            "additionalProperties": False,
+        }
+    elif name == "studium_flashcard_deck_create":
+        input_schema = {
+            "type": "object",
+            "properties": {
+                "project": _project_property(),
+                "title": {"type": "string", "minLength": 1, "maxLength": 200},
+                "section": {"type": "string"},
+                "description": {"type": "string"},
+                "author_agent": {"type": "string", "minLength": 1, "maxLength": 120},
+            },
+            "required": ["title"],
+            "additionalProperties": False,
+        }
+    elif name == "studium_flashcard_add":
+        input_schema = {
+            "type": "object",
+            "properties": {
+                "project": _project_property(),
+                "card_id": {"type": "string", "description": "Optional existing CRD- id in the same deck to update in place."},
+                "deck_id": {"type": "string"},
+                "front": {"type": "string", "minLength": 1},
+                "back": {"type": "string", "minLength": 1},
+                "card_type": {
+                    "type": "string",
+                    "enum": ["basic_qa", "cloze", "formula_recall", "concept_discrimination", "error_spotting", "worked_step"],
+                },
+                "section": {"type": "string"},
+                "hint": {"type": "string"},
+                "explanation": {"type": "string"},
+                "difficulty": {"type": "string", "enum": ["basic", "intermediate", "advanced", "exam"]},
+                "bloom_level": {"type": "string", "enum": ["remember", "understand", "apply", "analyze", "evaluate"]},
+                "tags": {"type": "array", "items": {"type": "string"}},
+                "excerpts": {"type": "array", "items": {"type": "string"}},
+                "paragraphs": {"type": "array", "items": {"type": "string"}},
+                "problems": {"type": "array", "items": {"type": "string"}},
+                "author_agent": {"type": "string", "minLength": 1, "maxLength": 120},
+            },
+            "required": ["deck_id", "front", "back"],
+            "additionalProperties": False,
+        }
+    elif name == "studium_flashcard_list":
+        input_schema = {
+            "type": "object",
+            "properties": {
+                "project": _project_property(),
+                "deck_id": {"type": "string", "description": "Optional DCK- id; omit to list all decks."},
+            },
+            "additionalProperties": False,
+        }
+    elif name == "studium_flashcard_check":
+        input_schema = {
+            "type": "object",
+            "properties": {
+                "project": _project_property(),
+                "deck_id": {"type": "string"},
+            },
+            "required": ["deck_id"],
+            "additionalProperties": False,
+        }
+    elif name == "studium_flashcard_export":
+        input_schema = {
+            "type": "object",
+            "properties": {
+                "project": _project_property(),
+                "deck_id": {"type": "string"},
+                "allow_draft": {"type": "boolean", "default": False},
+            },
+            "required": ["deck_id"],
+            "additionalProperties": False,
+        }
+    elif name == "studium_video_record":
+        input_schema = {
+            "type": "object",
+            "properties": {
+                "project": _project_property(),
+                "video_id": {"type": "string", "description": "Optional existing VID- id to update."},
+                "title": {"type": "string", "minLength": 1, "maxLength": 200},
+                "section": {"type": "string"},
+                "style": {"type": "string", "enum": ["explainer_whiteboard", "manim_math", "slides_voiceover", "lab_walkthrough", "exam_solution"]},
+                "aspect_ratio": {"type": "string", "enum": ["16:9", "9:16", "1:1"]},
+                "target_duration_minutes": {"type": "number", "exclusiveMinimum": 0, "maximum": 90},
+                "audience_level": {"type": "string"},
+                "learning_objectives": {"type": "array", "items": {"type": "string"}},
+                "scenes": {"type": "array", "minItems": 1, "items": {"type": "object"}},
+                "author_agent": {"type": "string", "minLength": 1, "maxLength": 120},
+            },
+            "required": ["title", "scenes"],
+            "additionalProperties": False,
+        }
+    elif name == "studium_video_check":
+        input_schema = {
+            "type": "object",
+            "properties": {
+                "project": _project_property(),
+                "video_id": {"type": "string"},
+                "wpm": {"type": "number", "minimum": 60, "maximum": 260},
+            },
+            "required": ["video_id"],
+            "additionalProperties": False,
+        }
+    elif name == "studium_video_export":
+        input_schema = {
+            "type": "object",
+            "properties": {
+                "project": _project_property(),
+                "video_id": {"type": "string"},
+                "allow_draft": {"type": "boolean", "default": False},
+                "wpm": {"type": "number", "minimum": 60, "maximum": 260},
+            },
+            "required": ["video_id"],
+            "additionalProperties": False,
+        }
+    elif name == "studium_studio_audit":
+        input_schema = {
+            "type": "object",
+            "properties": {
+                "project": _project_property(),
+                "target": {"type": "string", "description": "Stored POD-, DCK-, CRD-, or VID- identifier."},
+                "role": {"type": "string"},
+                "reviewer_agent": {"type": "string", "minLength": 1, "maxLength": 120},
+                "objective_check_sha256": {"type": "string", "minLength": 16},
+                "verdict": {"type": "string", "enum": ["approved", "changes_requested", "rejected"]},
+                "excerpts": {"type": "array", "items": {"type": "string"}},
+                "paragraphs": {"type": "array", "items": {"type": "string"}},
+                "problems": {"type": "array", "items": {"type": "string"}},
+                "figures": {"type": "array", "items": {"type": "string"}},
+                "findings": {"type": "array", "items": {"type": "string"}},
+                "note": {"type": "string"},
+            },
+            "required": ["target", "role", "reviewer_agent", "objective_check_sha256"],
             "additionalProperties": False,
         }
     elif name == "studium_edition_create":

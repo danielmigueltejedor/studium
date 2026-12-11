@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from studium import __version__
-from studium.agents.adaptive import agent_plan, workflow_next, workflow_start, workflow_submit
+from studium.agents.adaptive import agent_plan, workflow_next, workflow_start, workflow_submit, workflow_verify
 from studium.authoring import diagrams as diagram_store
 from studium.authoring.academic_blueprint import (
     get_academic_blueprint,
@@ -59,6 +59,7 @@ from studium.authoring.quality_audit import book_quality_audit
 from studium.authoring.quality_report import quality_report
 from studium.authoring.render import render_draft
 from studium.authoring.scientific_contracts import record_scientific_contract, scientific_contract_report
+from studium.authoring.text_hygiene import book_text_hygiene, inspect_text_hygiene
 from studium.authoring.verify import verify_book
 from studium.config.resolve import is_project, resolve_project
 from studium.diagrams.registry import catalogue as diagram_catalogue
@@ -111,6 +112,23 @@ from studium.storage.init_project import (
     build_create_request,
     create_project,
     load_project_toml,
+)
+from studium.studio import (
+    add_flashcard,
+    check_deck,
+    check_podcast,
+    check_video,
+    create_deck,
+    export_deck,
+    export_podcast,
+    export_video,
+    list_decks,
+    list_flashcards,
+    list_podcasts,
+    list_videos,
+    record_podcast,
+    record_studio_audit,
+    record_video,
 )
 
 SCHEMA_VERSION = "1.0.0"
@@ -729,8 +747,16 @@ def _dispatch(session: McpSession, name: str, arguments: Mapping[str, object]) -
                               discipline=arguments.get("discipline"), level=arguments.get("level"))
     if name == "studium_agent_workflow_next":
         return workflow_next(root)
+    if name == "studium_agent_workflow_verify":
+        return workflow_verify(root)
     if name == "studium_agent_workflow_submit":
-        return workflow_submit(root, task_id=arguments.get("task_id"), artifacts=arguments.get("artifacts"))
+        return workflow_submit(
+            root,
+            task_id=arguments.get("task_id"),
+            artifacts=arguments.get("artifacts"),
+            actor_agent=arguments.get("actor_agent"),
+            objective_fingerprint=arguments.get("objective_fingerprint"),
+        )
     if name == "studium_edition_create":
         outcome = create_edition(root, request=arguments.get("request"),
                                  version=arguments.get("version"), discipline=arguments.get("discipline"))
@@ -739,6 +765,121 @@ def _dispatch(session: McpSession, name: str, arguments: Mapping[str, object]) -
         return outcome
     if name == "studium_edition_list":
         return list_editions(root)
+    if name == "studium_text_hygiene_check":
+        snippet = arguments.get("text")
+        if isinstance(snippet, str):
+            lang = _optional_str(arguments, "language") or "es"
+            mode = _optional_str(arguments, "mode") or "prose"
+            issues = inspect_text_hygiene(snippet, language=lang, mode=mode)
+            return {
+                "status": "ok",
+                "language": lang,
+                "mode": mode,
+                "passed": not any(item["severity"] == "ERROR" for item in issues),
+                "errors": sum(1 for item in issues if item["severity"] == "ERROR"),
+                "warnings": sum(1 for item in issues if item["severity"] == "WARNING"),
+                "issues": issues,
+            }
+        return book_text_hygiene(root)
+    if name == "studium_podcast_record":
+        return record_podcast(
+            root,
+            title=arguments.get("title"),
+            segments=arguments.get("segments"),
+            section=arguments.get("section"),
+            format_kind=arguments.get("format", "dialogue_host_expert"),
+            target_duration_minutes=arguments.get("target_duration_minutes", 8.0),
+            audience_level=arguments.get("audience_level", "university"),
+            learning_objectives=arguments.get("learning_objectives"),
+            speakers=arguments.get("speakers"),
+            author_agent=arguments.get("author_agent"),
+            podcast_id=arguments.get("podcast_id"),
+        )
+    if name == "studium_podcast_list":
+        return list_podcasts(root)
+    if name == "studium_podcast_check":
+        return check_podcast(root, arguments.get("podcast_id"), wpm=arguments.get("wpm", 145.0))
+    if name == "studium_podcast_export":
+        return export_podcast(
+            root,
+            arguments.get("podcast_id"),
+            allow_draft=arguments.get("allow_draft") is True,
+            wpm=arguments.get("wpm", 145.0),
+        )
+    if name == "studium_flashcard_deck_create":
+        return create_deck(
+            root,
+            title=arguments.get("title"),
+            section=arguments.get("section"),
+            description=arguments.get("description", ""),
+            author_agent=arguments.get("author_agent"),
+        )
+    if name == "studium_flashcard_add":
+        return add_flashcard(
+            root,
+            deck_id=arguments.get("deck_id"),
+            front=arguments.get("front"),
+            back=arguments.get("back"),
+            card_type=arguments.get("card_type", "basic_qa"),
+            section=arguments.get("section"),
+            hint=arguments.get("hint"),
+            explanation=arguments.get("explanation"),
+            difficulty=arguments.get("difficulty", "intermediate"),
+            bloom_level=arguments.get("bloom_level", "understand"),
+            tags=arguments.get("tags"),
+            excerpts=arguments.get("excerpts"),
+            paragraphs=arguments.get("paragraphs"),
+            problems=arguments.get("problems"),
+            author_agent=arguments.get("author_agent"),
+            card_id=arguments.get("card_id"),
+        )
+    if name == "studium_flashcard_list":
+        deck_id = _optional_str(arguments, "deck_id")
+        return list_flashcards(root, deck_id=deck_id) if deck_id is not None else list_decks(root)
+    if name == "studium_flashcard_check":
+        return check_deck(root, arguments.get("deck_id"))
+    if name == "studium_flashcard_export":
+        return export_deck(root, arguments.get("deck_id"), allow_draft=arguments.get("allow_draft") is True)
+    if name == "studium_video_record":
+        return record_video(
+            root,
+            title=arguments.get("title"),
+            scenes=arguments.get("scenes"),
+            section=arguments.get("section"),
+            style=arguments.get("style", "explainer_whiteboard"),
+            aspect_ratio=arguments.get("aspect_ratio", "16:9"),
+            target_duration_minutes=arguments.get("target_duration_minutes", 6.0),
+            audience_level=arguments.get("audience_level", "university"),
+            learning_objectives=arguments.get("learning_objectives"),
+            author_agent=arguments.get("author_agent"),
+            video_id=arguments.get("video_id"),
+        )
+    if name == "studium_video_list":
+        return list_videos(root)
+    if name == "studium_video_check":
+        return check_video(root, arguments.get("video_id"), wpm=arguments.get("wpm", 140.0))
+    if name == "studium_video_export":
+        return export_video(
+            root,
+            arguments.get("video_id"),
+            allow_draft=arguments.get("allow_draft") is True,
+            wpm=arguments.get("wpm", 140.0),
+        )
+    if name == "studium_studio_audit":
+        return record_studio_audit(
+            root,
+            target=arguments.get("target"),
+            role=arguments.get("role"),
+            reviewer_agent=arguments.get("reviewer_agent"),
+            objective_check_sha256=arguments.get("objective_check_sha256"),
+            verdict=arguments.get("verdict", "approved"),
+            excerpts=arguments.get("excerpts"),
+            paragraphs=arguments.get("paragraphs"),
+            problems=arguments.get("problems"),
+            figures=arguments.get("figures"),
+            findings=arguments.get("findings"),
+            note=arguments.get("note"),
+        )
 
     if name == "studium_source_capabilities":
         return source_capabilities(root)
@@ -1542,6 +1683,7 @@ def _failed(payload: Mapping[str, object]) -> bool:
         "regenerated",
         "inspected",
         "updated",
+        "exported",
     }:
         return False
     # A stale diagram is a verdict about the stored drawing, not a failed call.
